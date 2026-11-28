@@ -3,6 +3,12 @@
 > 日期：2026-08-20 | 环境：macOS (Darwin) | Node v24.15.0 | Claude Code (glm-5.2 / volces)
 > 视觉模型：mimo-v2.6-flash（token-plan / xiaomimimo，openai + anthropic 双协议）
 
+## 会话代理压缩头归一（2026-11-28，ZstdDecompressionError 修复）
+
+- [x] 本地集成：上游返回 gzip/zstd 压缩体 + 客户端声明 `gzip, deflate, zstd` → 客户端不再二次解压报错（tests/session-proxy.test.ts 3 例）
+- [x] 本地集成：出站 `Accept-Encoding` 固定 `gzip, deflate, br`，不泄漏 zstd
+- [ ] 真实环境：`vision-relay claude` 包裹会话，跑此前报 ZstdDecompressionError 的模型（压缩上游），确认可正常对话
+
 ## 视觉模型替换（`vision-relay model`，2026-09-23）
 
 - [ ] `vision-relay model` 启动后展示当前摘要（协议/URL/模型，apiKey 打码）

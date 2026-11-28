@@ -42,6 +42,19 @@ function joinUpstream(upstreamBaseUrl: string, reqUrl: string | undefined): stri
   return `${base}${path}`
 }
 
+/**
+ * gzip(1f 8b) / zstd(28 b5 2f fd) 魔数：body 仍是压缩流（fetch 未解压）。
+ * fetch 会透明解压它支持的编码（gzip/deflate/br，新版含 zstd）但保留
+ * content-encoding 头；若 body 已解压而头仍声明压缩，客户端会二次解压
+ * 报错（ZstdDecompressionError / gzip incorrect header check）。
+ */
+export function hasCompressedMagic(buf: Uint8Array): boolean {
+  if (buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b) return true
+  if (buf.length >= 4 && buf[0] === 0x28 && buf[1] === 0xb5 && buf[2] === 0x2f && buf[3] === 0xfd)
+    return true
+  return false
+}
+
 function hopByHopHeaders(): Set<string> {
   return new Set([
     'connection',
@@ -140,7 +153,7 @@ async function handleRequest(
     return
   }
 
-  let bodyBuf = Buffer.alloc(0)
+  let bodyBuf: Buffer = Buffer.alloc(0)
   if (method !== 'GET' && method !== 'HEAD') {
     bodyBuf = await readBody(req, ctx.maxBody)
   }
@@ -193,6 +206,10 @@ async function handleRequest(
     if (v == null || skip.has(k.toLowerCase())) continue
     headers[k] = Array.isArray(v) ? v.join(', ') : v
   }
+  // 不透传客户端 Accept-Encoding（可能含 zstd）：fetch 会透明解压响应体却保留
+  // content-encoding 头，原样回传会让客户端二次解压报错。固定声明 fetch 在
+  // 所有受支持 Node 版本都能解压的编码，响应统一按魔数判定后回传。
+  headers['accept-encoding'] = 'gzip, deflate, br'
   if (forwardBody) headers['content-length'] = String(forwardBody.length)
 
   const upstreamRes = await fetch(target, {
@@ -207,14 +224,29 @@ async function handleRequest(
     if (skip.has(key.toLowerCase())) return
     outHeaders[key] = value
   })
-  res.writeHead(upstreamRes.status, outHeaders)
+  // fetch 已透明解压响应体，content-encoding 与实际 body 不再匹配，先剥离；
+  // 若首块带压缩魔数（fetch 未解压的罕见编码），再把原头加回透传。
+  delete outHeaders['content-encoding']
 
   if (!upstreamRes.body) {
+    res.writeHead(upstreamRes.status, outHeaders)
     res.end()
     return
   }
   const reader = upstreamRes.body.getReader()
   try {
+    const first = await reader.read()
+    const firstChunk = first.done ? undefined : Buffer.from(first.value)
+    const coding = upstreamRes.headers.get('content-encoding')
+    if (coding && firstChunk && hasCompressedMagic(firstChunk)) {
+      outHeaders['content-encoding'] = coding
+    }
+    res.writeHead(upstreamRes.status, outHeaders)
+    if (firstChunk) {
+      if (!res.write(firstChunk)) {
+        await new Promise<void>((r) => res.once('drain', r))
+      }
+    }
     for (;;) {
       const { done, value } = await reader.read()
       if (done) break

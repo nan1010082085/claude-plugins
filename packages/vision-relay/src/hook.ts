@@ -72,7 +72,7 @@ function extractInlineImages(parsed: Record<string, unknown>): ImageInput[] {
         const imgUrl = (block.image_url as Record<string, unknown>).url
         if (typeof imgUrl === 'string' && imgUrl.startsWith('data:')) {
           const match = imgUrl.match(/^data:([^;]+);base64,(.+)$/)
-          if (match) {
+          if (match && match[1] && match[2]) {
             images.push({ data: Buffer.from(match[2], 'base64'), mediaType: match[1], source: 'stdin:data-uri' })
           }
         }

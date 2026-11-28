@@ -1,7 +1,7 @@
 # vision-relay
 
 **为无视觉能力的编码模型中转图片理解。**
-当前版本：**0.13.1**（[npm](https://www.npmjs.com/package/vision-relay)）
+当前版本：**0.13.2**（[npm](https://www.npmjs.com/package/vision-relay)）
 
 编码模型（DeepSeek、GLM、Qwen 等）看不了图时，先用你配置的**视觉模型**出文字，再交给编码模型改代码。
 
@@ -195,6 +195,7 @@ vision-relay claude -q -c    # 静默 + 继续上一个会话
 
 | 版本 | 变更 |
 |------|------|
+| **0.13.2** | 修复会话代理 ZstdDecompressionError：`Accept-Encoding` 不再透传客户端声明（固定 `gzip, deflate, br`），回程剥离 `Content-Encoding`/`Content-Length`（fetch 已透明解压，头体错配导致客户端二次解压报错）；gzip 同类崩溃一并修复 |
 | **0.13.1** | 修复粘贴图片当轮「未能读取内联图片」：新增 CC ≥2.1.x 粘贴图落盘路径 `<tmp>/claude-<uid>/<cwd 编码>/<session>/images/N.png` 作为查找链第 1 级（CC 2.1.x 不再写 image-cache，且 transcript 晚于 hook 落库） |
 | 0.13.0 | 新增 `model` 命令引导替换视觉模型 |
 | 0.12.13–0.12.15 | npm README 版本号同步重发（无功能变更；由此确立「先更新 README 再 publish」流程） |

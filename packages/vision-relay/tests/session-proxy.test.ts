@@ -1,4 +1,5 @@
 import { createServer } from 'node:http'
+import { gzipSync, zstdCompressSync } from 'node:zlib'
 import { afterEach, describe, expect, it } from 'vitest'
 import { defaultConfig } from '../src/config.js'
 import { TINY_PNG_BASE64 } from '../src/images.js'
@@ -72,6 +73,118 @@ describe('session-proxy', () => {
     }
     expect(parsed.messages[0]!.content.some((b) => b.type === 'image')).toBe(false)
     expect(parsed.messages[0]!.content.some((b) => b.type === 'text')).toBe(true)
+  })
+
+  /** 起一个固定返回压缩体的上游 + 会话代理，返回代理地址与上游收到的 accept-encoding */
+  async function startWithCompressedUpstream(
+    respond: (acceptEncoding: string) => { headers: Record<string, string>; body: Buffer },
+  ): Promise<{ baseUrl: string; receivedAe: () => string | undefined }> {
+    let receivedAe: string | undefined
+    const upstream = createServer((req, res) => {
+      receivedAe = req.headers['accept-encoding']
+      const { headers, body } = respond(receivedAe ?? '')
+      res.writeHead(200, { 'content-type': 'application/json', ...headers })
+      res.end(body)
+    })
+    await new Promise<void>((r) => upstream.listen(0, '127.0.0.1', () => r()))
+    const upPort = (upstream.address() as { port: number }).port
+    servers.push({
+      close: () =>
+        new Promise((resolve, reject) => upstream.close((e) => (e ? reject(e) : resolve()))),
+    })
+
+    const cfg = defaultConfig()
+    cfg.vision.apiKey = 'k'
+    cfg.vision.baseUrl = 'http://127.0.0.1:9'
+    cfg.vision.timeoutMs = 30
+
+    const proxy = await startSessionProxy({
+      config: cfg,
+      upstreamBaseUrl: `http://127.0.0.1:${upPort}`,
+      allowLoopbackUpstream: true,
+    })
+    servers.push(proxy)
+    return { baseUrl: proxy.baseUrl, receivedAe: () => receivedAe }
+  }
+
+  const compressedPayload = JSON.stringify({ ok: true, echo: 'hello'.repeat(64) })
+
+  /** 核心不变量：content-encoding 声明必须与 body 实际编码一致（客户端二次解压不能崩） */
+  async function expectHeaderBodyConsistent(res: Response): Promise<void> {
+    const buf = Buffer.from(await res.arrayBuffer())
+    const coding = res.headers.get('content-encoding')
+    if (!coding) {
+      expect(JSON.parse(buf.toString('utf8'))).toEqual(JSON.parse(compressedPayload))
+      return
+    }
+    // 声明压缩：body 必须真的还是压缩流（gzip 1f8b / zstd 28b52ffd 魔数）
+    const isGzip = buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b
+    const isZstd = buf.length >= 4 && buf.readUInt32BE(0) === 0x28b52ffd
+    expect(isGzip || isZstd).toBe(true)
+  }
+
+  it('上游返回 gzip 压缩体：客户端不再二次解压（content-encoding 与 body 一致）', async () => {
+    const { baseUrl } = await startWithCompressedUpstream(() => ({
+      headers: { 'content-encoding': 'gzip' },
+      body: gzipSync(compressedPayload),
+    }))
+
+    const res = await fetch(`${baseUrl}/v1/messages`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'accept-encoding': 'gzip, deflate, zstd',
+      },
+      body: JSON.stringify({
+        model: 'm',
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+      }),
+    })
+    expect(res.status).toBe(200)
+    await expectHeaderBodyConsistent(res)
+  })
+
+  it('上游返回 zstd 压缩体：客户端不再二次解压（ZstdDecompressionError 回归）', async () => {
+    const { baseUrl } = await startWithCompressedUpstream(() => ({
+      headers: { 'content-encoding': 'zstd' },
+      body: zstdCompressSync(compressedPayload),
+    }))
+
+    const res = await fetch(`${baseUrl}/v1/messages`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'accept-encoding': 'gzip, deflate, zstd',
+      },
+      body: JSON.stringify({
+        model: 'm',
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+      }),
+    })
+    expect(res.status).toBe(200)
+    await expectHeaderBodyConsistent(res)
+  })
+
+  it('转发上游的 accept-encoding 不得泄漏 zstd（客户端声明不会原样透传）', async () => {
+    const { baseUrl, receivedAe } = await startWithCompressedUpstream(() => ({
+      headers: {},
+      body: Buffer.from(compressedPayload),
+    }))
+
+    await fetch(`${baseUrl}/v1/messages`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'accept-encoding': 'gzip, deflate, zstd',
+      },
+      body: JSON.stringify({
+        model: 'm',
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+      }),
+    })
+    const ae = receivedAe() ?? ''
+    expect(ae).not.toContain('zstd')
+    expect(ae).not.toContain('zst') // 防手滑大小写/别名
   })
 
   it('拒绝本机上游（防环路，含 IPv4-mapped）', async () => {

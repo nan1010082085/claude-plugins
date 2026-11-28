@@ -54,6 +54,19 @@ Hook 只能追加上下文，删不掉 Image block。
 
 Codex：客户端常在出站前拦截「不支持图像」，包装命令尚未提供。
 
+### 会话代理压缩头归一（2026-11-28，ZstdDecompressionError 修复）
+
+问题：代理原样转发客户端 `Accept-Encoding: gzip, deflate, zstd`，部分上游返回压缩体；
+代理的 `fetch` 会**透明解压 body 却保留 `Content-Encoding` 头**，客户端拿到明文又按
+压缩头二次解压 → `ZstdDecompressionError`（gzip 同理报 incorrect header check）。
+
+契约（`session-proxy.ts`）：
+
+- 出站请求 `Accept-Encoding` 固定改写为 `gzip, deflate, br`，**不透传客户端声明**（zstd 不上行）
+- 回程剥离 `Content-Encoding` / `Content-Length`（fetch 已解压，头与 body 不再匹配）
+- 兜底：首块带 gzip/zstd 魔数（fetch 未解压的罕见编码）→ 保留原 `Content-Encoding` 透传
+- 客户端始终收到 identity 或真实压缩流，头与 body 永不背离
+
 ## 3. 视觉模型调用
 
 两种协议，问答式配置：
