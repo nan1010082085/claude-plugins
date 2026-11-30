@@ -1,12 +1,19 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
+  buildCodexSkillMd,
+  buildSharedSkillMd,
+  detectTerminals,
   ensureClaudeVisionHook,
+  isTerminalInstalled,
   loadBundledCommand,
   setupClaudeCode,
+  setupCodex,
   setupCursor,
+  setupGemini,
+  setupPi,
   writeCommandFile,
 } from '../src/setup.js'
 
@@ -114,5 +121,159 @@ describe('setupCursor', () => {
     expect(log.length).toBeGreaterThan(0)
     const config = JSON.parse(readFileSync(mcpJsonPath(), 'utf8'))
     expect(config.mcpServers['vision-relay']).toBeDefined()
+  })
+})
+
+describe('buildCodexSkillMd（Codex skill 机制）', () => {
+  it('补 name/user-invocable，保留正文与 $ARGUMENTS', () => {
+    const md = buildCodexSkillMd()
+    expect(md).toContain('name: vision')
+    expect(md).toContain('user-invocable: true')
+    expect(md).toContain('argument-hint:')
+    expect(md).toContain('$ARGUMENTS')
+    expect(md).toContain('vision-relay describe')
+  })
+
+  it('示例调用名改写为 Codex skill 语法 $vision', () => {
+    const md = buildCodexSkillMd()
+    expect(md).toContain('$vision ./screenshots/error.png')
+    expect(md).not.toContain('/vision ./screenshots')
+  })
+
+  it('幂等：已含 name / user-invocable 不重复注入', () => {
+    const once = buildCodexSkillMd()
+    expect(buildCodexSkillMd(once)).toBe(once)
+  })
+})
+
+describe('setupPi（MCP ~/.pi/agent/mcp.json + 共享 skill）', () => {
+  it('写入 mcp.json（mcpServers 同构）与 ~/.agents/skills/vision/SKILL.md', () => {
+    const log = setupPi()
+    const mcpPath = join(home, '.pi', 'agent', 'mcp.json')
+    expect(existsSync(mcpPath)).toBe(true)
+    const config = JSON.parse(readFileSync(mcpPath, 'utf8'))
+    expect(config.mcpServers['vision-relay']).toMatchObject({ type: 'stdio' })
+    const skillPath = join(home, '.agents', 'skills', 'vision', 'SKILL.md')
+    expect(existsSync(skillPath)).toBe(true)
+    const md = readFileSync(skillPath, 'utf8')
+    expect(md).toContain('name: vision')
+    expect(md).toContain('/skill:vision')
+    expect(log.some((l) => l.includes('mcp.json'))).toBe(true)
+    expect(log.some((l) => l.includes('skill'))).toBe(true)
+  })
+
+  it('幂等：重复 setup 不重复写', () => {
+    setupPi()
+    expect(setupPi()).toEqual([])
+  })
+
+  it('共享 skill 保留已有其他内容来源（与 OpenCode 共用一份）', () => {
+    expect(buildSharedSkillMd()).toContain('/skill:vision')
+    expect(buildSharedSkillMd()).toContain('OpenCode')
+  })
+})
+
+describe('setupGemini（MCP ~/.gemini/settings.json + skill）', () => {
+  it('写入 settings.json mcpServers 与 ~/.gemini/skills/vision/SKILL.md', () => {
+    const log = setupGemini()
+    const settingsPath = join(home, '.gemini', 'settings.json')
+    const config = JSON.parse(readFileSync(settingsPath, 'utf8'))
+    expect(config.mcpServers['vision-relay']).toMatchObject({ command: expect.any(String) })
+    const skillPath = join(home, '.gemini', 'skills', 'vision', 'SKILL.md')
+    expect(readFileSync(skillPath, 'utf8')).toContain('name: vision')
+    expect(log.some((l) => l.includes('settings.json'))).toBe(true)
+  })
+
+  it('保留 settings.json 已有配置，只追加 mcpServers.vision-relay', () => {
+    mkdirSync(join(home, '.gemini'), { recursive: true })
+    writeFileSync(
+      join(home, '.gemini', 'settings.json'),
+      JSON.stringify({ theme: 'dark', mcpServers: { other: { command: 'x' } } }),
+    )
+    setupGemini()
+    const config = JSON.parse(readFileSync(join(home, '.gemini', 'settings.json'), 'utf8'))
+    expect(config.theme).toBe('dark')
+    expect(config.mcpServers.other).toEqual({ command: 'x' })
+    expect(config.mcpServers['vision-relay']).toBeDefined()
+  })
+})
+
+describe('setupCodex skill 机制（2026-11-30 /vision 装不上修复）', () => {
+  let prevCodexHome: string | undefined
+  beforeEach(() => {
+    prevCodexHome = process.env.CODEX_HOME
+    process.env.CODEX_HOME = join(home, '.codex')
+  })
+  afterEach(() => {
+    if (prevCodexHome === undefined) delete process.env.CODEX_HOME
+    else process.env.CODEX_HOME = prevCodexHome
+  })
+
+  it('写入 ~/.codex/skills/vision/SKILL.md（不再写 prompts）', () => {
+    const log = setupCodex()
+    const skillPath = join(home, '.codex', 'skills', 'vision', 'SKILL.md')
+    expect(existsSync(skillPath)).toBe(true)
+    const md = readFileSync(skillPath, 'utf8')
+    expect(md).toContain('name: vision')
+    expect(md).toContain('user-invocable: true')
+    expect(log.some((l) => l.includes('skill'))).toBe(true)
+    expect(existsSync(join(home, '.codex', 'prompts', 'vision.md'))).toBe(false)
+    // MCP + hook 通道仍写入
+    expect(readFileSync(join(home, '.codex', 'config.toml'), 'utf8')).toContain('[mcp_servers.vision-relay]')
+    expect(readFileSync(join(home, '.codex', 'hooks.json'), 'utf8')).toContain('vision-relay')
+  })
+
+  it('清理失效的 prompts/vision.md 残留', () => {
+    const legacy = join(home, '.codex', 'prompts', 'vision.md')
+    mkdirSync(dirname(legacy), { recursive: true })
+    writeFileSync(legacy, 'dead file')
+    const log = setupCodex()
+    expect(existsSync(legacy)).toBe(false)
+    expect(log.some((l) => l.includes('失效残留'))).toBe(true)
+  })
+
+  it('幂等：重复 setup 不重复写 skill', () => {
+    setupCodex()
+    const log = setupCodex()
+    expect(log).toEqual([])
+  })
+})
+
+describe('detectTerminals 先查 CLI（2026-11-30 假绿灯修复）', () => {
+  const noBin = () => false
+  const noFile = () => false
+
+  it('配置目录存在但 CLI 未安装 → 不算检测到', () => {
+    mkdirSync(join(home, '.codex'), { recursive: true })
+    mkdirSync(join(home, '.cursor'), { recursive: true })
+    mkdirSync(join(home, '.config', 'opencode'), { recursive: true })
+    mkdirSync(join(home, '.claude'), { recursive: true })
+    expect(detectTerminals(noBin, noFile)).toEqual([])
+  })
+
+  it('CLI 存在才算安装', () => {
+    const binCheck = (b: string) => b === 'claude' || b === 'codex'
+    expect(detectTerminals(binCheck, noFile)).toEqual(['claude-code', 'codex'])
+    expect(isTerminalInstalled('opencode', binCheck, noFile).installed).toBe(false)
+    expect(isTerminalInstalled('claude-code', binCheck, noFile)).toEqual({ installed: true, via: 'claude' })
+  })
+
+  it('cursor 接受 cursor-agent / Cursor.app 作为安装依据', () => {
+    expect(isTerminalInstalled('cursor', (b) => b === 'cursor-agent', noFile)).toEqual({
+      installed: true,
+      via: 'cursor-agent',
+    })
+    expect(isTerminalInstalled('cursor', noBin, (p) => p === '/Applications/Cursor.app')).toEqual({
+      installed: true,
+      via: 'Cursor.app',
+    })
+    expect(isTerminalInstalled('cursor', noBin, noFile).installed).toBe(false)
+  })
+
+  it('新宿主 pi / gemini / agy 按二进制检测', () => {
+    const binCheck = (b: string) => b === 'pi' || b === 'gemini' || b === 'agy'
+    expect(detectTerminals(binCheck, noFile)).toEqual(['pi', 'gemini-cli', 'antigravity'])
+    expect(isTerminalInstalled('pi', noBin, noFile).installed).toBe(false)
+    expect(isTerminalInstalled('antigravity', binCheck, noFile).via).toBe('agy')
   })
 })

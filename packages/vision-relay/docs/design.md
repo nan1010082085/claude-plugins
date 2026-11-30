@@ -23,14 +23,56 @@
    └─ UserPromptSubmit hook   【辅助】路径/URL/image-cache；不能单独破硬 400
 ```
 
-### 注入通道
+### 注入通道（2026-11-30 全宿主矩阵，唯一真相源，禁止再写“四端等价接线”）
 
-| 通道 | 终端 | 机制 | 触发 |
-|------|------|------|------|
-| **命令** | Claude Code / Codex / opencode | `/vision` → `describe` 优先，备选 MCP | 用户显式（推荐） |
-| MCP | 全端含 **Cursor** | `vision_describe`（path/url/clipboard/recent/#N/image_data + question） | agent 按需 |
-| 会话包装 | **仅 Claude Code CLI** | `--settings` 覆盖 BASE_URL → 本机改写 | `vision-relay claude` |
-| hook | Claude Code（Codex 亦可） | UserPromptSubmit → `vision-relay hook` | 路径/URL/`[Image #N]` |
+| 宿主 | 调用形态 | 命令/skill（真实读取位置） | MCP | hook | 会话包装 |
+|------|----------|---------------------------|-----|------|----------|
+| Claude Code | `/vision` | `~/.claude/commands/vision.md` | ✓ `~/.claude.json` | ✓ settings.json | ✓ `vision-relay claude`（唯一包装） |
+| Codex | **`$vision`**（skill 语法 `$name`） | skill `~/.codex/skills/vision/SKILL.md`（见下方 Codex skill 机制） | ✓ `config.toml [mcp_servers.*]` | ✓ `~/.codex/hooks.json` | ✗（客户端出站前拦贴图，不存在 `vr codex`） |
+| Pi | `/skill:vision` | 共享 skill `~/.agents/skills/vision/SKILL.md` | ✓ `~/.pi/agent/mcp.json`（mcpServers 同构） | ✗ | ✗ |
+| Gemini CLI | skill 触发（activate_skill） | `~/.gemini/skills/vision/SKILL.md` | ✓ `~/.gemini/settings.json` mcpServers | ✗ | ✗ |
+| opencode | `/vision` | `~/.config/opencode/command/vision.md` + 共享 skill | ✓ `opencode.json` `mcp` | ✗ | ✗ |
+| Cursor | 无斜杠命令 | — | ✓ `~/.cursor/mcp.json`（**唯一通道**） | ✗ | ✗ |
+| Antigravity (`agy`) | — | **不写入**：Gemini 4 原生多模态无需中转 | — | — | ✗（agy 反向可作免费视觉引擎） |
+
+`~/.agents/skills/` 是跨运行时共享目录（Pi / OpenCode / Copilot CLI / Gemini 别名），写一次多端生效。
+
+### Codex skill 机制（2026-11-30，/vision 装不上修复）
+
+Codex 0.172+ **不再从 `~/.codex/prompts/*.md` 注册斜杠命令**（二进制内无该加载器；旧写法是死位置，
+文件写了 /vision 也不会出现）。现行自定义命令机制是 **skills**：
+
+- 落盘 `~/.codex/skills/vision/SKILL.md`，frontmatter 必须含 `name: vision`、`description`、
+  `argument-hint`、`user-invocable: true`，正文沿用 `commands/vision.md`（`$ARGUMENTS` 传参）
+- `setupCodex()` 同时清理失效残留 `~/.codex/prompts/vision.md`
+- hook / MCP 两条通道不受影响（Codex `hooks` feature=stable；`[mcp_servers.*]` 官方机制）
+
+### 宿主扩展调研（2026-11-30，Antigravity/Pi/市场对齐）
+
+市场同赛道参照：`@liustack/modlens`（外挂视觉给纯文本模型）、`keli-wen/agy-staff`（跨宿主插件分发）、
+Pi 官方文档（earendil-works/pi）。三方互证的结论已并入上方「注入通道」矩阵，要点：
+
+- **Codex 调用形态**：skill 用 `$name` 语法（市场实证：agy-staff 冒烟 `$agy:ask`），skill 拷贝里
+  示例 `/vision` 一律改写为 `$vision`；旧口径 `/prompts:vision` 已删除
+- **共享 skill**：`~/.agents/skills/vision/SKILL.md`（Agent Skills 规范）一份覆盖 Pi / OpenCode /
+  Copilot CLI；Codex 读 `~/.codex/skills/`，Gemini 读 `~/.gemini/skills/`，各自独立落盘
+- **Pi 扩展面**：skills + MCP（`~/.pi/agent/mcp.json`）+ 包管理 `pi install git:/npm:`（可后续把
+  vision-relay 发成 Pi 包）；`/skill:vision` 显式调用，`disable-model-invocation` 可控
+- **Antigravity（agy）**：Gemini 4 原生多模态宿主侧无需中转；市场主流把 agy 当免费视觉引擎
+  （modlens 默认引擎 `antigravity-cli`：`curl -fsSL https://antigravity.google/cli/install.sh | bash`
+  + 浏览器登录）。vision-relay 未来可把 agy 接成 `describe` 的免费引擎后端
+- 所有 skill/MCP 落盘位置均经市场产品（modlens skill 表）与官方文档核实，无猜测路径
+
+### 终端检测策略（2026-11-30，假绿灯修复）
+
+**先查本地 CLI/App，再查配置。配置文件存在 ≠ 终端存在。**
+
+- `detectTerminals` 只按安装判定：`claude` / `codex` / `opencode` 二进制，Cursor 为
+  `cursor` / `cursor-agent` / `/Applications/Cursor.app`；**不再**用 `hasDir('.codex') || existsSync(configDir)`
+  兜底（历史 bug：setup 自己创建这些目录 → 检测自证循环，opencode/Cursor 未安装也报「已接线」）
+- **禁止**「未检测到就写入常见路径」的默认接线：setup 只接线已安装终端，未检测到时提示先安装 CLI，不盲写
+- doctor 对四个目标终端全列出，状态三层：`未安装（可含 setup 遗留配置）` → `已安装未接线` → `已安装且通道有效`
+- 通道行标注机制有效性（如 Codex /vision 查 skill 文件而非 prompts 死文件），遗留死文件单独报警
 
 ### 图源解析（v0.10.2，`resolve-source`）
 
@@ -163,7 +205,7 @@ URL 规整：baseUrl 以 `/chat/completions`（或 `/messages`）结尾则原样
 | 终端 | 写入 |
 |------|------|
 | Claude Code | `~/.claude/settings.json` hooks.UserPromptSubmit；`claude mcp add -s user`；`~/.claude/commands/vision*.md` |
-| Codex | `~/.codex/config.toml` `[mcp_servers.vision-relay]`；`~/.codex/prompts/vision.md` |
+| Codex | `~/.codex/config.toml` `[mcp_servers.vision-relay]`；`~/.codex/skills/vision/SKILL.md`（skill 机制）；`~/.codex/hooks.json` |
 | opencode | `~/.config/opencode/opencode.json` mcp.local；`~/.config/opencode/command/vision.md` |
 | Cursor | `~/.cursor/mcp.json` mcpServers（无 hook / 命令，仅 MCP） |
 

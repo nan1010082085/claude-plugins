@@ -45,6 +45,21 @@ export function opencodeConfigDir(): string {
   return join(userHome(), '.config', 'opencode')
 }
 
+/** Pi 用户 agent 目录：`~/.pi/agent`（mcp.json / 会话 / 凭据所在，Pi 官方文档） */
+export function piAgentDir(): string {
+  return join(userHome(), '.pi', 'agent')
+}
+
+/** Gemini CLI 配置目录：`~/.gemini`（settings.json / skills） */
+export function geminiConfigDir(): string {
+  return join(userHome(), '.gemini')
+}
+
+/** 跨运行时共享 skills 目录：`~/.agents/skills`（Pi / OpenCode / Copilot CLI 共用，Agent Skills 规范） */
+export function agentsSkillsDir(): string {
+  return join(userHome(), '.agents', 'skills')
+}
+
 export function isWindows(): boolean {
   return process.platform === 'win32'
 }

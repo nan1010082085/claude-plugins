@@ -1,22 +1,32 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import * as p from '@clack/prompts'
 import pc from 'picocolors'
 import { getClaudeCodeVersion, needsMatcherField } from './claude-version.js'
 import {
+  agentsSkillsDir,
   claudeConfigDir,
   claudeSettingsPath,
   claudeUserMcpPath,
   codexHome,
   cursorConfigDir,
+  geminiConfigDir,
   isWindows,
   opencodeConfigDir,
+  piAgentDir,
   userHome,
 } from './paths.js'
 
-export type TerminalId = 'claude-code' | 'codex' | 'opencode' | 'cursor'
+export type TerminalId =
+  | 'claude-code'
+  | 'codex'
+  | 'opencode'
+  | 'cursor'
+  | 'pi'
+  | 'gemini-cli'
+  | 'antigravity'
 
 export interface ResolvedCommand {
   command: string
@@ -105,6 +115,48 @@ export function writeCommandFile(path: string, content: string): boolean {
   if (existsSync(path) && readFileSync(path, 'utf8') === content) return false
   writeFileSync(path, content)
   return true
+}
+
+/**
+ * Skill 版 /vision（SKILL.md，Agent Skills 规范）。
+ * frontmatter 需 name / description / argument-hint / user-invocable，正文沿用 commands/vision.md。
+ * @param opts.replaceInvoke 示例里的调用名改写（Codex skill 调用语法是 `$vision`）
+ * @param opts.note 正文顶部的宿主调用说明
+ */
+export function buildSkillMd(
+  opts: { replaceInvoke?: string; note?: string } = {},
+  base: string = loadBundledCommand('vision.md'),
+): string {
+  let src = opts.replaceInvoke ? base.replaceAll(/\/vision(?=\s)/g, opts.replaceInvoke) : base
+  const m = src.match(/^---\n([\s\S]*?)\n---\n?/)
+  let fm: string
+  let body: string
+  if (!m) {
+    fm =
+      'name: vision\ndescription: 用文件路径/URL/剪贴板识别图片后再回答（勿在对话里附图）\n' +
+      'argument-hint: <路径|URL|clipboard|recent|#N> [问题]\nuser-invocable: true'
+    body = src
+  } else {
+    fm = m[1]
+    if (!/^name:/m.test(fm)) fm = `name: vision\n${fm}`
+    if (!/^user-invocable:/m.test(fm)) fm = `${fm}\nuser-invocable: true`
+    body = src.slice(m[0].length)
+  }
+  if (opts.note) body = `${opts.note}\n\n${body}`
+  return `---\n${fm}\n---\n${body}`
+}
+
+/** Codex skill 版（调用语法 `$vision`） */
+export function buildCodexSkillMd(base: string = loadBundledCommand('vision.md')): string {
+  return buildSkillMd({ replaceInvoke: '$vision' }, base)
+}
+
+/** `~/.agents/skills` 共享 skill（Pi `/skill:vision` / OpenCode / Copilot CLI `/vision`） */
+export function buildSharedSkillMd(base: string = loadBundledCommand('vision.md')): string {
+  return buildSkillMd(
+    { note: '调用：OpenCode / Copilot CLI 用 `/vision <图> [问题]`；Pi 用 `/skill:vision <图> [问题]`（参数相同）。' },
+    base,
+  )
 }
 
 /** Claude Code UserPromptSubmit：视觉识别常 >30s，必须显式拉高 timeout */
@@ -288,9 +340,15 @@ export function setupCodex(): string[] {
     }
   }
 
-  const promptPath = join(codexHome(), 'prompts', 'vision.md')
-  if (writeCommandFile(promptPath, loadBundledCommand('vision.md'))) {
-    log.push(`/vision 命令已更新 -> ${promptPath}`)
+  // /vision 走 skill：Codex 0.172+ 不再从 ~/.codex/prompts 注册斜杠命令（旧写法装不上）
+  const skillPath = join(codexHome(), 'skills', 'vision', 'SKILL.md')
+  if (writeCommandFile(skillPath, buildCodexSkillMd())) {
+    log.push(`/vision skill 已更新 -> ${skillPath}`)
+  }
+  const legacyPromptPath = join(codexHome(), 'prompts', 'vision.md')
+  if (existsSync(legacyPromptPath)) {
+    rmSync(legacyPromptPath)
+    log.push(`已清理失效残留 -> ${legacyPromptPath}（Codex 不再从 prompts 注册斜杠命令）`)
   }
   return log
 }
@@ -312,6 +370,11 @@ export function setupOpencode(): string[] {
   const cmdPath = join(opencodeConfigDir(), 'command', 'vision.md')
   if (writeCommandFile(cmdPath, loadBundledCommand('vision.md'))) {
     log.push(`/vision 命令已更新 -> ${cmdPath}`)
+  }
+  // 共享 skill（~/.agents/skills 亦被 Pi / Copilot CLI 读取）
+  const sharedSkillPath = join(agentsSkillsDir(), 'vision', 'SKILL.md')
+  if (writeCommandFile(sharedSkillPath, buildSharedSkillMd())) {
+    log.push(`共享 skill 已更新 -> ${sharedSkillPath}`)
   }
   return log
 }
@@ -340,25 +403,136 @@ function serversGet(servers: Record<string, unknown>, key: string): unknown {
   return servers[key]
 }
 
-export function detectTerminals(): TerminalId[] {
-  const binExists = (bin: string): boolean => {
-    if (isWindows()) {
-      if (spawnOk('where', [bin])) return true
-      if (spawnOk('where', [`${bin}.cmd`])) return true
-      if (spawnSync('bash', ['-lc', `command -v ${bin} >/dev/null 2>&1`], { stdio: 'ignore' }).status === 0) {
-        return true
-      }
-      return false
-    }
-    return spawnSync('which', [bin], { stdio: 'ignore' }).status === 0
+// ---------- Pi ----------
+
+/** Pi：MCP `~/.pi/agent/mcp.json`（mcpServers 与 Claude 同构）+ 共享 skill（`/skill:vision`） */
+export function setupPi(): string[] {
+  const log: string[] = []
+  const mcpPath = join(piAgentDir(), 'mcp.json')
+  const config = readJson(mcpPath)
+  const mcp = resolveMcpStdio()
+  const servers = (config.mcpServers ?? {}) as Record<string, unknown>
+  const next = { type: 'stdio', command: mcp.command, args: mcp.args }
+  const prev = serversGet(servers, 'vision-relay')
+  if (JSON.stringify(prev) !== JSON.stringify(next)) {
+    servers['vision-relay'] = next
+    config.mcpServers = servers
+    writeJson(mcpPath, config)
+    log.push(`MCP server -> ${mcpPath}`)
   }
-  const hasDir = (...parts: string[]): boolean => existsSync(join(userHome(), ...parts))
-  const found: TerminalId[] = []
-  if (binExists('claude') || hasDir('.claude') || existsSync(claudeConfigDir())) found.push('claude-code')
-  if (binExists('codex') || hasDir('.codex') || existsSync(codexHome())) found.push('codex')
-  if (binExists('opencode') || existsSync(opencodeConfigDir())) found.push('opencode')
-  if (binExists('cursor') || hasDir('.cursor')) found.push('cursor')
-  return found
+  const skillPath = join(agentsSkillsDir(), 'vision', 'SKILL.md')
+  if (writeCommandFile(skillPath, buildSharedSkillMd())) {
+    log.push(`/skill:vision 已更新 -> ${skillPath}`)
+  }
+  return log
+}
+
+// ---------- Gemini CLI ----------
+
+/** Gemini CLI：MCP `~/.gemini/settings.json` mcpServers + skill `~/.gemini/skills/vision/` */
+export function setupGemini(): string[] {
+  const log: string[] = []
+  const settingsPath = join(geminiConfigDir(), 'settings.json')
+  const config = readJson(settingsPath)
+  const mcp = resolveMcpStdio()
+  const servers = (config.mcpServers ?? {}) as Record<string, unknown>
+  const next = { command: mcp.command, args: mcp.args }
+  const prev = serversGet(servers, 'vision-relay')
+  if (JSON.stringify(prev) !== JSON.stringify(next)) {
+    servers['vision-relay'] = next
+    config.mcpServers = servers
+    writeJson(settingsPath, config)
+    log.push(`MCP server -> ${settingsPath}`)
+  }
+  const skillPath = join(geminiConfigDir(), 'skills', 'vision', 'SKILL.md')
+  if (
+    writeCommandFile(
+      skillPath,
+      buildSkillMd({ note: 'Gemini CLI：由任务描述自动触发（activate_skill），参数同 `/vision <图> [问题]`。' }),
+    )
+  ) {
+    log.push(`vision skill 已更新 -> ${skillPath}`)
+  }
+  return log
+}
+
+// ---------- Antigravity ----------
+
+/**
+ * Antigravity（agy）：Gemini 4 原生多模态，宿主侧无需视觉中转，**不写入任何配置**。
+ * 与 vision-relay 的真实关系是反向的：agy 登录后可作免费视觉引擎（市场同款：modlens 默认引擎）。
+ */
+export function setupAntigravity(): string[] {
+  return [
+    'Antigravity（agy）：Gemini 4 原生多模态无需视觉中转，未写入配置（agy 可作免费视觉引擎，需手动登录）',
+  ]
+}
+
+/** 本地可执行文件是否存在（Windows 走 where / .cmd / bash -lc） */
+export function binExists(bin: string): boolean {
+  if (isWindows()) {
+    if (spawnOk('where', [bin])) return true
+    if (spawnOk('where', [`${bin}.cmd`])) return true
+    if (spawnSync('bash', ['-lc', `command -v ${bin} >/dev/null 2>&1`], { stdio: 'ignore' }).status === 0) {
+      return true
+    }
+    return false
+  }
+  return spawnSync('which', [bin], { stdio: 'ignore' }).status === 0
+}
+
+export const ALL_TERMINALS: TerminalId[] = [
+  'claude-code',
+  'codex',
+  'opencode',
+  'cursor',
+  'pi',
+  'gemini-cli',
+  'antigravity',
+]
+
+export interface TerminalInstallInfo {
+  installed: boolean
+  /** 检测依据：二进制名 / App 路径 */
+  via: string
+}
+
+/**
+ * 终端是否**真实安装**——只查本地 CLI/App，不看配置文件。
+ * 配置文件可能是 setup 自己写的，不能当作安装证据（2026-11-30 假绿灯修复）。
+ */
+export function isTerminalInstalled(
+  t: TerminalId,
+  binCheck: (bin: string) => boolean = binExists,
+  fileExists: (path: string) => boolean = existsSync,
+): TerminalInstallInfo {
+  switch (t) {
+    case 'claude-code':
+      return binCheck('claude') ? { installed: true, via: 'claude' } : { installed: false, via: 'claude' }
+    case 'codex':
+      return binCheck('codex') ? { installed: true, via: 'codex' } : { installed: false, via: 'codex' }
+    case 'opencode':
+      return binCheck('opencode') ? { installed: true, via: 'opencode' } : { installed: false, via: 'opencode' }
+    case 'cursor':
+      if (binCheck('cursor')) return { installed: true, via: 'cursor' }
+      if (binCheck('cursor-agent')) return { installed: true, via: 'cursor-agent' }
+      if (!isWindows() && fileExists('/Applications/Cursor.app')) return { installed: true, via: 'Cursor.app' }
+      return { installed: false, via: 'cursor' }
+    case 'pi':
+      return binCheck('pi') ? { installed: true, via: 'pi' } : { installed: false, via: 'pi' }
+    case 'gemini-cli':
+      return binCheck('gemini') ? { installed: true, via: 'gemini' } : { installed: false, via: 'gemini' }
+    case 'antigravity':
+      return binCheck('agy') ? { installed: true, via: 'agy' } : { installed: false, via: 'agy' }
+  }
+}
+
+/** 已安装的终端（先查 CLI 再谈配置；配置目录存在不算安装） */
+export function detectTerminals(
+  binCheck: (bin: string) => boolean = binExists,
+  fileExists: (path: string) => boolean = existsSync,
+): TerminalId[] {
+  return ALL_TERMINALS.filter((t) => isTerminalInstalled(t, binCheck, fileExists).installed)
 }
 
 export const TERMINAL_LABELS: Record<TerminalId, string> = {
@@ -366,6 +540,9 @@ export const TERMINAL_LABELS: Record<TerminalId, string> = {
   codex: 'Codex',
   opencode: 'opencode',
   cursor: 'Cursor',
+  pi: 'Pi',
+  'gemini-cli': 'Gemini CLI',
+  antigravity: 'Antigravity',
 }
 
 export function applySetup(terminals: TerminalId[]): string[] {
@@ -375,6 +552,9 @@ export function applySetup(terminals: TerminalId[]): string[] {
     else if (t === 'codex') results.push(...setupCodex())
     else if (t === 'opencode') results.push(...setupOpencode())
     else if (t === 'cursor') results.push(...setupCursor())
+    else if (t === 'pi') results.push(...setupPi())
+    else if (t === 'gemini-cli') results.push(...setupGemini())
+    else if (t === 'antigravity') results.push(...setupAntigravity())
   }
   return results
 }
@@ -389,8 +569,9 @@ export async function setupInteractive(): Promise<void> {
   p.log.info(`用户目录: ${userHome()}`)
   let detected = detectTerminals()
   if (!detected.length) {
-    p.log.warn('未检测到终端配置目录，将尝试写入常见路径（Claude / Codex / Cursor / opencode）')
-    detected = ['claude-code', 'codex', 'cursor', 'opencode']
+    p.log.warn('未检测到本地 CLI（claude / codex / opencode / cursor），不写入任何配置')
+    p.outro('请先安装终端 CLI，再运行 vision-relay setup（配置文件存在 ≠ 终端存在）')
+    return
   }
 
   let terminals: TerminalId[]
@@ -431,10 +612,11 @@ export async function setupInteractive(): Promise<void> {
 }
 
 export async function setupAllDetected(): Promise<void> {
-  let detected = detectTerminals()
+  const detected = detectTerminals()
   if (!detected.length) {
-    console.log(pc.yellow(`未检测到终端，仍写入常见路径（home=${userHome()}）`))
-    detected = ['claude-code', 'codex', 'cursor', 'opencode']
+    console.log(pc.yellow(`未检测到本地 CLI（claude / codex / opencode / cursor），不写入任何配置（home=${userHome()}）`))
+    console.log(pc.dim('配置文件存在 ≠ 终端存在。请先安装终端 CLI 再运行 vision-relay setup'))
+    return
   }
   const log = applySetup(detected)
   for (const line of log) console.log(pc.green('  ✓ ') + line)

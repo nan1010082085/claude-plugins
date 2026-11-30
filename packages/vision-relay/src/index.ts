@@ -36,8 +36,10 @@ program
 
 program
   .command('setup')
-  .description('接线到 Claude Code / Codex / opencode / Cursor（hook + MCP + /vision 命令）')
-  .option('--all', '不询问，配置所有已检测到的终端')
+  .description(
+    '接线到**已安装**的终端（按宿主真实机制落盘：hook/MCP/skill/command；Antigravity 原生多模态仅检测不写入）',
+  )
+  .option('--all', '不询问，配置所有已检测到的终端（只接线本地 CLI 真实存在的终端）')
   .action((opts: { all?: boolean }) => (opts.all ? setupAllDetected() : setupInteractive()))
 
 program

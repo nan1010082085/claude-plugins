@@ -4,15 +4,18 @@ import pc from 'picocolors'
 import { getClaudeCodeVersion, MIN_MATCHER_VERSION, needsMatcherField } from './claude-version.js'
 import { configPath, loadConfig, validateConfig } from './config.js'
 import {
+  agentsSkillsDir,
   claudeConfigDir,
   claudeSettingsPath,
   claudeUserMcpPath,
   codexHome,
   cursorConfigDir,
+  geminiConfigDir,
   opencodeConfigDir,
+  piAgentDir,
   userHome,
 } from './paths.js'
-import { detectTerminals, TERMINAL_LABELS, type TerminalId } from './setup.js'
+import { ALL_TERMINALS, isTerminalInstalled, TERMINAL_LABELS, type TerminalId } from './setup.js'
 import { checkClaudeWrapReady, isLoopbackBaseUrl } from './wrap-claude.js'
 
 interface WiringResult {
@@ -47,7 +50,8 @@ function wiring(t: TerminalId): WiringResult {
   if (t === 'codex') {
     const tomlPath = join(codexHome(), 'config.toml')
     const hooksPath = join(codexHome(), 'hooks.json')
-    const cmdPath = join(codexHome(), 'prompts', 'vision.md')
+    // /vision 走 skill 机制：~/.codex/prompts 已不是斜杠命令来源（旧文件装不上，不算接线）
+    const skillPath = join(codexHome(), 'skills', 'vision', 'SKILL.md')
     const mcpHit = readText(tomlPath).includes('[mcp_servers.vision-relay]')
     const hookHit = readText(hooksPath).includes('vision-relay')
     return {
@@ -55,7 +59,39 @@ function wiring(t: TerminalId): WiringResult {
       details: [
         { label: 'MCP server', ok: mcpHit, path: tomlPath },
         { label: 'hook (UserPromptSubmit)', ok: hookHit, path: hooksPath },
-        { label: '/vision 命令', ok: existsSync(cmdPath), path: cmdPath },
+        { label: '$vision skill', ok: existsSync(skillPath), path: skillPath },
+      ],
+    }
+  }
+  if (t === 'pi') {
+    const mcpPath = join(piAgentDir(), 'mcp.json')
+    let mcpHit = false
+    try {
+      const config = JSON.parse(readText(mcpPath) || '{}')
+      mcpHit = 'vision-relay' in (config.mcpServers ?? {})
+    } catch {}
+    const skillPath = join(agentsSkillsDir(), 'vision', 'SKILL.md')
+    return {
+      ok: mcpHit,
+      details: [
+        { label: 'MCP server', ok: mcpHit, path: mcpPath },
+        { label: '/skill:vision', ok: existsSync(skillPath), path: skillPath },
+      ],
+    }
+  }
+  if (t === 'gemini-cli') {
+    const settingsPath = join(geminiConfigDir(), 'settings.json')
+    let mcpHit = false
+    try {
+      const config = JSON.parse(readText(settingsPath) || '{}')
+      mcpHit = 'vision-relay' in (config.mcpServers ?? {})
+    } catch {}
+    const skillPath = join(geminiConfigDir(), 'skills', 'vision', 'SKILL.md')
+    return {
+      ok: mcpHit,
+      details: [
+        { label: 'MCP server', ok: mcpHit, path: settingsPath },
+        { label: 'vision skill', ok: existsSync(skillPath), path: skillPath },
       ],
     }
   }
@@ -68,9 +104,14 @@ function wiring(t: TerminalId): WiringResult {
     } catch {}
     return {
       ok: mcpHit,
-      details: [{ label: 'MCP server', ok: mcpHit, path: mcpPath }],
+      details: [{ label: 'MCP server（唯一通道）', ok: mcpHit, path: mcpPath }],
     }
   }
+  if (t === 'antigravity') {
+    // 无宿主写入（原生多模态），由主循环单独报告
+    return { ok: true, details: [] }
+  }
+  // opencode
   const configPathOpencode = join(opencodeConfigDir(), 'opencode.json')
   const cmdPath = join(opencodeConfigDir(), 'command', 'vision.md')
   let mcpHit = false
@@ -122,11 +163,12 @@ export async function doctor(): Promise<void> {
   }
 
   console.log(pc.bold('\n终端接线'))
-  const detected = detectTerminals()
-  if (!detected.length) console.log(pc.dim('  未检测到 claude / codex / opencode / cursor'))
+  console.log(pc.dim('  先查本地 CLI/App 是否真实安装，再查配置（配置文件存在 ≠ 终端存在）'))
+  const installedList = ALL_TERMINALS.filter((t) => isTerminalInstalled(t).installed)
+  if (!installedList.length) console.log(pc.dim('  未检测到本地 CLI（claude / codex / opencode / cursor）'))
 
-  // Claude Code 版本检测（仅当检测到 claude-code 时）
-  if (detected.includes('claude-code')) {
+  // Claude Code 版本检测（仅当 claude CLI 真实安装时）
+  if (isTerminalInstalled('claude-code').installed) {
     const info = getClaudeCodeVersion()
     if (info) {
       console.log(`  ${pc.cyan('Claude Code')} ${info.version}`)
@@ -156,12 +198,50 @@ export async function doctor(): Promise<void> {
     } catch {}
   }
 
-  for (const t of detected) {
+  for (const t of ALL_TERMINALS) {
+    const inst = isTerminalInstalled(t)
+    if (t === 'antigravity') {
+      // 无宿主写入：Gemini 4 原生多模态无需视觉中转；真实关系是 agy 可作免费视觉引擎
+      if (inst.installed) {
+        check('Antigravity', true, `已安装（${inst.via}）— Gemini 4 原生多模态无需视觉中转；agy 可作免费视觉引擎`)
+      } else {
+        console.log(
+          `  ${pc.dim('○')} Antigravity ${pc.dim('- 未安装（原生多模态无需中转；如需免费视觉引擎: antigravity.google/docs/cli/install）')}`,
+        )
+      }
+      continue
+    }
     const w = wiring(t)
-    check(TERMINAL_LABELS[t], w.ok, w.ok ? '主通道已接线' : '运行 vision-relay setup')
+    if (!inst.installed) {
+      // 残留只认 vision-relay 自己写过的内容；宿主自有配置不算「setup 遗留」
+      const vrLeftover = w.details.filter((d) => existsSync(d.path) && readText(d.path).includes('vision-relay'))
+      const ownConfig = w.details.filter((d) => existsSync(d.path) && !readText(d.path).includes('vision-relay'))
+      if (vrLeftover.length) {
+        console.log(`  ${pc.dim('○')} ${TERMINAL_LABELS[t]} ${pc.dim('- 未安装（vision-relay 配置残留，装 CLI 后才生效）')}`)
+        for (const d of vrLeftover) console.log(`      ${pc.dim(`· 残留 ${d.label}: ${d.path}`)}`)
+      } else if (ownConfig.length) {
+        console.log(
+          `  ${pc.dim('○')} ${TERMINAL_LABELS[t]} ${pc.dim(`- 未安装（检测到宿主自有配置，未含 vision-relay: ${ownConfig.map((d) => d.path).join(', ')}）`)}`,
+        )
+      } else {
+        console.log(`  ${pc.dim('○')} ${TERMINAL_LABELS[t]} ${pc.dim('- 未安装')}`)
+      }
+      continue
+    }
+    check(
+      TERMINAL_LABELS[t],
+      w.ok,
+      w.ok ? `已接线（检测: ${inst.via}）` : `已安装（${inst.via}），未接线 — 运行 vision-relay setup`,
+    )
     for (const d of w.details) {
       const mark = d.ok ? pc.green('✓') : pc.yellow('·')
       console.log(`      ${mark} ${pc.dim(`${d.label}: ${d.path}`)}`)
+    }
+    if (t === 'codex') {
+      const legacy = join(codexHome(), 'prompts', 'vision.md')
+      if (existsSync(legacy)) {
+        console.log(`      ${pc.yellow('!')} ${pc.dim(`失效残留（Codex 不再从 prompts 注册斜杠命令，setup 会清理）: ${legacy}`)}`)
+      }
     }
   }
 
@@ -169,6 +249,7 @@ export async function doctor(): Promise<void> {
   console.log(
     pc.dim('  对话内粘贴改写：临时 ANTHROPIC_BASE_URL→本机，不写 settings / 不改 cc-switch 模型'),
   )
+  console.log(pc.dim('  包装仅支持 Claude Code；未提供 vision-relay codex / cursor（Codex 客户端出站前拦截贴图，包装无法绕过）'))
   const wrap = checkClaudeWrapReady()
   for (const i of wrap.items) {
     check(i.label, i.ok, i.detail)

@@ -1,11 +1,20 @@
 # vision-relay
 
 **为无视觉能力的编码模型中转图片理解。**
-当前版本：**0.13.2**（[npm](https://www.npmjs.com/package/vision-relay)）
+当前版本：**0.14.0**（[npm](https://www.npmjs.com/package/vision-relay)）
 
 编码模型（DeepSeek、GLM、Qwen 等）看不了图时，先用你配置的**视觉模型**出文字，再交给编码模型改代码。
 
-支持 **Claude Code / Codex / opencode / Cursor**。
+支持 **Claude Code / Codex / Pi / Gemini CLI / opencode / Cursor / Antigravity**，各端机制不同（先装 CLI，`setup` 只接线已安装终端，每条写入都是宿主真实读取的位置）：
+
+| 通道 | Claude Code | Codex | Pi | Gemini CLI | opencode | Cursor | Antigravity |
+|------|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| 命令/skill | ✓ `/vision` | ✓ `$vision`（skill） | ✓ `/skill:vision` | ✓ skill | ✓ `/vision` | ✗ 无斜杠命令 | — 原生多模态无需中转 |
+| MCP `vision_describe` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ 唯一通道 | — |
+| UserPromptSubmit hook | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | — |
+| 会话包装（贴图改写） | ✓ `vision-relay claude` | ✗ | ✗ | ✗ | ✗ | ✗ | — |
+
+Antigravity（`agy`）宿主侧是 Gemini 4 **原生多模态，不需要 vision 中转**；真实关系是反向的——登录后的 `agy` 可以当**免费视觉引擎**（市场同款用法）。`setup` 对它只检测、不写配置。
 
 ---
 
@@ -15,8 +24,8 @@
 npm install -g vision-relay
 vision-relay init          # 配置视觉模型（协议 / URL / Key / 模型名）
 vision-relay model         # 替换视觉模型（只换模型名 / 换供应商，每步可跳过）
-vision-relay setup         # 接线（一键确认；写 hook / MCP / 命令）
-vision-relay setup --all   # 不询问，配置所有已检测终端
+vision-relay setup         # 接线（一键确认；只接线本地 CLI 真实安装的终端）
+vision-relay setup --all   # 不询问，配置所有已检测到的终端（CLI 不存在则不写配置）
 vision-relay doctor        # 检查配置与接线状态
 ```
 
@@ -46,6 +55,19 @@ Claude Code 也可通过插件市场安装：
 
 ---
 
+## 各 CLI 里怎么用我们的 vision
+
+| CLI | 装到哪（setup 自动写入） | 会话里怎么用 |
+|-----|--------------------------|--------------|
+| **Claude Code** | `~/.claude/commands/vision.md` + settings hook + `~/.claude.json` MCP | `/vision ./a.png 报错怎么修`；贴图请走 `vision-relay claude` 包装 |
+| **Codex** | `~/.codex/skills/vision/SKILL.md` + `config.toml [mcp_servers.*]` + `hooks.json` | `$vision ./a.png 报错怎么修`（skill 语法 `$name`）；贴图客户端会拦，用路径/clipboard |
+| **Pi** | `~/.pi/agent/mcp.json` + 共享 skill `~/.agents/skills/vision/` | `/skill:vision ./a.png 报错怎么修`；或让模型调 MCP `vision_describe` |
+| **Gemini CLI** | `~/.gemini/settings.json` mcpServers + `~/.gemini/skills/vision/` | 描述触发 skill（activate_skill）/ 手动给整段指令；或 MCP `vision_describe` |
+| **opencode** | `~/.config/opencode/command/vision.md` + `opencode.json` mcp + 共享 skill | `/vision ./a.png 报错怎么修` |
+| **Cursor** | `~/.cursor/mcp.json`（唯一通道，无斜杠命令） | 让 Agent 调 MCP `vision_describe` |
+| **Copilot CLI 等** | 共享 skill `~/.agents/skills/vision/`（`~/.agents/skills` 为跨运行时目录，写一次多端生效） | `/vision` / 对应 skill 调用 |
+| **Antigravity (`agy`)** | 不写入（Gemini 4 原生多模态） | 不需要中转；反过来 `agy` 登录后可当免费视觉引擎 |
+
 ## 推荐：`/vision` 两段式
 
 ```
@@ -60,7 +82,7 @@ Agent 必须：
 1. 跑 `vision-relay describe "<图>" -q "<问题>"`（或 MCP `vision_describe`）
 2. **只根据返回文字**回答 / 改代码，禁止猜图
 
-Codex 桌面端自定义 prompt 名可能是 `/prompts:vision`，参数写法相同。
+Codex 侧以 **skill** 形式安装（`~/.codex/skills/vision/SKILL.md`），**调用语法是 `$vision`**（Codex skill 用 `$name`，`/` 弹窗里选 skill 亦可），参数写法相同。旧版写入的 `~/.codex/prompts/vision.md` 已失效，`setup` 会自动清理。
 
 ### 终端 CLI
 
@@ -118,11 +140,11 @@ vision-relay claude -q -c    # 静默 + 继续上一个会话
 |------|------|
 | `init` | 配置视觉模型并测连通 |
 | `model` | 引导替换视觉模型（只换模型名 / 换供应商），每步可跳过 |
-| `setup` | 接线各终端；**覆盖更新** `/vision` 模板 |
+| `setup` | 接线已安装终端（先查 CLI）；**覆盖更新** `/vision` 模板；Codex 装 skill 并清理失效 prompts 残留 |
 | `describe <图> [-q 问题]` | 同步识别，stdout 输出描述 |
-| `claude` | 会话包装启动 Claude（粘贴改写） |
+| `claude` | 会话包装启动 Claude（粘贴改写）——**仅此一个包装命令**，无 `codex`/`cursor` 包装 |
 | `test` | 1×1 测试图验证视觉 API |
-| `doctor` | 配置、接线、会话包装诊断 |
+| `doctor` | 三层诊断：CLI 是否安装 → 是否接线 → 通道是否有效 |
 
 斜杠命令：`/vision` · `/vision-config` · `/vision-doctor`
 别名：`vr`（等同 `vision-relay`）

@@ -122,6 +122,7 @@
 | 0.10.5 | Windows/mac 双端接线：USERPROFILE 主目录、hook 用 cmd /c、直写 ~/.claude.json MCP、Windows 跳过多选改一键确认 |
 | 0.10.6 | 识别完成时用户可见简报：hook `systemMessage`、MCP/describe 结果头、会话改写 stderr、/vision 要求先告知用户 |
 | 0.13.0 | 新增 `--quiet` 选项：静默模式不输出启动诊断信息，减少终端缓冲区占用 |
+| 0.14.0 | 多宿主真实性重审：doctor 先查 CLI 再查配置（假绿灯修复）、Codex /vision 改 skill（`$vision`）、新增 Pi / Gemini CLI 接入、Antigravity 检测（原生多模态不写入）、共享 skill `~/.agents/skills/` |
 
 ## 用法验收清单（0.10.2）
 
@@ -130,4 +131,26 @@
 - [ ] `/vision clipboard …`（先截图到剪贴板）
 - [ ] MCP `path=recent` / `path=#1`（有缓存时）
 - [ ] `vision-relay claude` 后粘贴不再 400（Claude CLI）；退出后 settings 未改
-- [ ] Codex：确认用 `/prompts:vision` + 路径/clipboard，不在输入框附图
+- [ ] Codex：确认用 `$vision`（skill 语法 `$name`） + 路径/clipboard，不在输入框附图
+
+## 多终端接线真实性（2026-11-30，假绿灯 + Codex /vision 装不上修复）
+
+- [x] `detectTerminals` 只按本地 CLI/App 判定安装；配置目录存在不算安装（单测覆盖）
+- [x] `setup` 未检测到 CLI 时不写任何配置，提示先安装
+- [x] `setupCodex` 写 `~/.codex/skills/vision/SKILL.md`（name/user-invocable/argument-hint/$ARGUMENTS），清理失效 `~/.codex/prompts/vision.md`
+- [x] `doctor` 三层状态：未安装（标注 setup 遗留配置）/ 已安装未接线 / 已安装且通道有效
+- [x] 真实 Codex skill 注册生效：`codex exec` 列出注册 skills 含 `vision`（2026-11-30 实测，skill 落盘即被认领）
+- [ ] 真实 Codex TUI：`$vision ./x.png 这是什么` 可执行（skill 机制生效；`/` 弹窗可见 vision skill）
+- [ ] Codex Desktop：skill 调用名确认（`$vision` 形态）
+
+## 宿主扩展调研落地（2026-11-30，Pi / Gemini CLI / Antigravity）
+
+- [x] Pi：MCP `~/.pi/agent/mcp.json`（mcpServers 同构）+ 共享 skill `~/.agents/skills/vision/SKILL.md`（`/skill:vision`）
+- [x] Gemini CLI：MCP `~/.gemini/settings.json` mcpServers + skill `~/.gemini/skills/vision/`
+- [x] Antigravity：只检测不写入（Gemini 4 原生多模态无需中转）；文档标注 agy 可作免费视觉引擎
+- [x] 共享 skill `~/.agents/skills/` 一份覆盖 Pi / OpenCode / Copilot CLI（Agent Skills 规范）
+- [x] Codex skill 示例调用名改写 `$vision`（市场实证：agy-staff 冒烟 `$agy:ask`）
+- [x] Gemini CLI 官方文档复核：`settings.json` `mcpServers` 为官方机制（docs/tools/mcp-server.md）
+- [x] Pi 官方文档复核：`~/.pi/agent/mcp.json`（docs/mcp.md）、skills `~/.agents/skills/`（docs/skills.md）
+- [ ] 真实 Pi 会话：`/skill:vision ./x.png 这是什么` 与 MCP `vision_describe` 均可用
+- [ ] 真实 Gemini CLI 会话：skill 触发 / MCP `vision_describe` 可用
