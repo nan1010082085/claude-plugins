@@ -1,7 +1,10 @@
-import { lstat, readdir, readFile, readlink, realpath, stat } from 'node:fs/promises'
-import { basename, join, resolve, sep } from 'node:path'
+import { lstat, mkdir, readdir, readFile, readlink, realpath, rename, stat, symlink, unlink, writeFile } from 'node:fs/promises'
+import { createHash, randomBytes } from 'node:crypto'
+import { tmpdir } from 'node:os'
+import { basename, dirname, join, relative, resolve, sep } from 'node:path'
+import lockfile from 'proper-lockfile'
 import { InputError, errorCode, message, type Config, type Scope } from './config.js'
-import { ENTRIES, readmeTitle, updateHomepage, type Entry } from './homepage.js'
+import { ENTRIES, newHomepage, readmeTitle, updateHomepage, type Entry } from './homepage.js'
 
 export type ItemKind = 'project' | 'link' | 'homepage'
 export type ItemStatus = 'ok' | 'todo' | 'conflict' | 'manual'
@@ -171,6 +174,14 @@ async function analyzeLinks(config: Config, project: string): Promise<PlanItem[]
   return items
 }
 
+async function managedEntries(projectDir: string): Promise<Entry[]> {
+  const entries: Entry[] = []
+  for (const entry of ENTRIES) {
+    if ((await checkSource(projectDir, entry)).state === 'ok') entries.push(entry)
+  }
+  return entries
+}
+
 async function displayName(projectDir: string): Promise<string> {
   try {
     const title = readmeTitle(await readFile(join(projectDir, 'README.md'), 'utf8'))
@@ -209,10 +220,7 @@ async function analyzeHomepage(config: Config, project: string): Promise<{ title
     return { title, item: { ...base, status: 'conflict', detail: targetL.isDirectory() ? '主页为目录' : '主页不是普通文件' } }
   }
   const original = await readFile(target)
-  const entries: Entry[] = []
-  for (const entry of ENTRIES) {
-    if ((await checkSource(projectDir, entry)).state === 'ok') entries.push(entry)
-  }
+  const entries = await managedEntries(projectDir)
   let next: Buffer | undefined
   try {
     next = updateHomepage(original, project, entries)
@@ -262,6 +270,78 @@ export async function plan(config: Config, scope: Scope): Promise<Plan> {
   }
 }
 
-export async function sync(_config: Config, _scope: Scope): Promise<SyncResult> {
-  throw new Error('not implemented')
+/** 同目录临时文件 + 原子替换；替换前复核目标内容与分析时一致 */
+async function writeHomepage(target: string, previous: Buffer | null, next: Buffer): Promise<void> {
+  await mkdir(dirname(target), { recursive: true })
+  const tmp = join(dirname(target), '.' + basename(target) + '.' + randomBytes(6).toString('hex') + '.tmp')
+  await writeFile(tmp, next)
+  try {
+    if (previous === null) {
+      try {
+        await lstat(target)
+        throw new Error('主页已存在，放弃创建')
+      } catch (error) {
+        if (errorCode(error) !== 'ENOENT') throw error
+      }
+    } else {
+      const current = await readFile(target)
+      if (!current.equals(previous)) throw new Error('主页已被并发修改，放弃替换')
+    }
+    await rename(tmp, target)
+  } catch (error) {
+    await unlink(tmp).catch(() => {})
+    throw error
+  }
+}
+
+async function applyItem(config: Config, project: string, item: PlanItem): Promise<void> {
+  const target = resolve(config.vaultRoot, ...item.path.split('/'))
+  const projectDir = resolve(config.workRoot, project)
+  if (item.action === 'create-homepage') {
+    await writeHomepage(target, null, newHomepage(project, await displayName(projectDir), await managedEntries(projectDir)))
+    return
+  }
+  if (item.action === 'update-homepage') {
+    const previous = await readFile(target)
+    const next = updateHomepage(previous, project, await managedEntries(projectDir))
+    if (!next) throw new Error('托管段缺失，放弃更新')
+    await writeHomepage(target, previous, next)
+    return
+  }
+  if (item.action === 'create-link') {
+    if (!item.source) throw new Error('缺少源路径')
+    await mkdir(dirname(target), { recursive: true })
+    await symlink(relative(dirname(target), item.source), target)
+    return
+  }
+  throw new Error('未知动作: ' + String(item.action))
+}
+
+export async function sync(config: Config, scope: Scope): Promise<SyncResult> {
+  const lockTarget = join(tmpdir(), 'vault-sync-' + createHash('sha256').update(resolve(config.vaultRoot)).digest('hex').slice(0, 16) + '.lock')
+  const release = await lockfile.lock(lockTarget, {
+    realpath: false,
+    retries: { factor: 1.2, minTimeout: 50, retries: 100 },
+    stale: 30_000,
+  })
+  try {
+    const pre = await plan(config, scope)
+    const applied: string[] = []
+    const failed: { path: string; error: string }[] = []
+    for (const project of pre.projects) {
+      if (project.blocked) continue
+      for (const item of project.items) {
+        if (item.status !== 'todo' || !item.action) continue
+        try {
+          await applyItem(config, project.project, item)
+          applied.push(item.path)
+        } catch (error) {
+          failed.push({ path: item.path, error: message(error) })
+        }
+      }
+    }
+    return { plan: await plan(config, scope), applied, failed }
+  } finally {
+    await release()
+  }
 }
