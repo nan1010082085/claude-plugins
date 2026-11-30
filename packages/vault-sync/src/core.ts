@@ -1,7 +1,7 @@
-import { lstat, readdir, readlink, realpath, stat } from 'node:fs/promises'
-import { join, resolve, sep } from 'node:path'
-import { InputError, errorCode, type Config, type Scope } from './config.js'
-import { ENTRIES, type Entry } from './homepage.js'
+import { lstat, readdir, readFile, readlink, realpath, stat } from 'node:fs/promises'
+import { basename, join, resolve, sep } from 'node:path'
+import { InputError, errorCode, message, type Config, type Scope } from './config.js'
+import { ENTRIES, readmeTitle, updateHomepage, type Entry } from './homepage.js'
 
 export type ItemKind = 'project' | 'link' | 'homepage'
 export type ItemStatus = 'ok' | 'todo' | 'conflict' | 'manual'
@@ -71,11 +71,15 @@ function inside(child: string, parent: string): boolean {
   return child === parent || child.startsWith(parent + sep)
 }
 
-async function analyzeEntry(project: string, projectDir: string, vaultProjectDir: string, entry: Entry): Promise<PlanItem | undefined> {
+type SourceCheck =
+  | { state: 'ok' }
+  | { state: 'missing' }
+  | { state: 'wrong-type' }
+  | { state: 'outside'; resolved: string }
+  | { state: 'broken'; link: string }
+
+async function checkSource(projectDir: string, entry: Entry): Promise<SourceCheck> {
   const source = join(projectDir, entry)
-  const path = 'projects/' + project + '/' + entry
-  const base: Omit<PlanItem, 'status' | 'detail'> = { path, kind: 'link', source }
-  let sourceStat
   try {
     const l = await lstat(source)
     if (l.isSymbolicLink()) {
@@ -83,22 +87,26 @@ async function analyzeEntry(project: string, projectDir: string, vaultProjectDir
       try {
         resolved = await realpath(source)
       } catch {
-        return { ...base, status: 'conflict', detail: '源链接失效（' + await readlink(source).catch(() => '?') + '）' }
+        return { state: 'broken', link: await readlink(source).catch(() => '?') }
       }
-      let projectReal: string
-      try {
-        projectReal = await realpath(projectDir)
-      } catch {
-        projectReal = resolve(projectDir)
-      }
-      if (!inside(resolved, projectReal)) {
-        return { ...base, status: 'conflict', detail: '源链接指向项目外：' + resolved }
-      }
+      const projectReal = await realpath(projectDir).catch(() => resolve(projectDir))
+      if (!inside(resolved, projectReal)) return { state: 'outside', resolved }
     }
-    sourceStat = await stat(source)
+    const s = await stat(source)
+    const typeOk = entry === 'docs' ? s.isDirectory() : s.isFile()
+    return typeOk ? { state: 'ok' } : { state: 'wrong-type' }
   } catch (error) {
-    if (errorCode(error) !== 'ENOENT') throw error
-    // 源已移除
+    if (errorCode(error) === 'ENOENT') return { state: 'missing' }
+    throw error
+  }
+}
+
+async function analyzeEntry(project: string, projectDir: string, vaultProjectDir: string, entry: Entry): Promise<PlanItem | undefined> {
+  const source = join(projectDir, entry)
+  const path = 'projects/' + project + '/' + entry
+  const base: Omit<PlanItem, 'status' | 'detail'> = { path, kind: 'link', source }
+  const check = await checkSource(projectDir, entry)
+  if (check.state === 'missing') {
     try {
       await lstat(join(vaultProjectDir, entry))
     } catch (targetError) {
@@ -107,9 +115,14 @@ async function analyzeEntry(project: string, projectDir: string, vaultProjectDir
     }
     return { ...base, status: 'manual', detail: '源已移除，待人工处理' }
   }
-  const typeOk = entry === 'docs' ? sourceStat.isDirectory() : sourceStat.isFile()
-  if (!typeOk) {
+  if (check.state === 'wrong-type') {
     return { ...base, status: 'conflict', detail: '源类型不符（期望' + expectedType(entry) + '）' }
+  }
+  if (check.state === 'outside') {
+    return { ...base, status: 'conflict', detail: '源链接指向项目外：' + check.resolved }
+  }
+  if (check.state === 'broken') {
+    return { ...base, status: 'conflict', detail: '源链接失效（' + check.link + '）' }
   }
   const target = join(vaultProjectDir, entry)
   let targetL
@@ -158,6 +171,66 @@ async function analyzeLinks(config: Config, project: string): Promise<PlanItem[]
   return items
 }
 
+async function displayName(projectDir: string): Promise<string> {
+  try {
+    const title = readmeTitle(await readFile(join(projectDir, 'README.md'), 'utf8'))
+    if (title) return title
+  } catch {}
+  try {
+    const parsed: unknown = JSON.parse(await readFile(join(projectDir, 'package.json'), 'utf8'))
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const name = (parsed as Record<string, unknown>).name
+      if (typeof name === 'string' && name.trim()) return name.trim()
+    }
+  } catch {}
+  return basename(projectDir)
+}
+
+async function analyzeHomepage(config: Config, project: string): Promise<{ title: string; item: PlanItem }> {
+  const projectDir = resolve(config.workRoot, project)
+  const vaultProjectDir = resolve(config.vaultRoot, 'projects', project)
+  const title = await displayName(projectDir)
+  const path = 'projects/' + project + '/index.md'
+  const base = { path, kind: 'homepage' as const }
+  const target = join(vaultProjectDir, 'index.md')
+  let targetL
+  try {
+    targetL = await lstat(target)
+  } catch (error) {
+    if (errorCode(error) === 'ENOENT') {
+      return { title, item: { ...base, status: 'todo', action: 'create-homepage', detail: '创建主页' } }
+    }
+    throw error
+  }
+  if (targetL.isSymbolicLink()) {
+    return { title, item: { ...base, status: 'conflict', detail: '主页为符号链接' } }
+  }
+  if (!targetL.isFile()) {
+    return { title, item: { ...base, status: 'conflict', detail: targetL.isDirectory() ? '主页为目录' : '主页不是普通文件' } }
+  }
+  const original = await readFile(target)
+  const entries: Entry[] = []
+  for (const entry of ENTRIES) {
+    if ((await checkSource(projectDir, entry)).state === 'ok') entries.push(entry)
+  }
+  let next: Buffer | undefined
+  try {
+    next = updateHomepage(original, project, entries)
+  } catch (error) {
+    if (error instanceof InputError) {
+      return { title, item: { ...base, status: 'conflict', detail: '托管标记无效：' + message(error) } }
+    }
+    throw error
+  }
+  if (next === undefined) {
+    return { title, item: { ...base, status: 'manual', detail: '手工主页，保留全文' } }
+  }
+  if (next.equals(original)) {
+    return { title, item: { ...base, status: 'ok', detail: '主页已是最新' } }
+  }
+  return { title, item: { ...base, status: 'todo', action: 'update-homepage', detail: '更新托管段' } }
+}
+
 export async function plan(config: Config, scope: Scope): Promise<Plan> {
   const projects = await discoverProjects(config)
   if ('project' in scope && !projects.includes(scope.project)) {
@@ -166,8 +239,15 @@ export async function plan(config: Config, scope: Scope): Promise<Plan> {
   const selected = 'project' in scope ? [scope.project] : projects
   const plans: ProjectPlan[] = []
   for (const project of selected) {
-    const items = await analyzeLinks(config, project)
-    plans.push({ project, title: project, items, blocked: items.some(i => i.status === 'conflict') })
+    const linkItems = await analyzeLinks(config, project)
+    if (linkItems.some(i => i.kind === 'project')) {
+      // 项目目录本身异常：只报告该冲突，不再分析主页与入口
+      plans.push({ project, title: await displayName(resolve(config.workRoot, project)), items: linkItems, blocked: true })
+      continue
+    }
+    const home = await analyzeHomepage(config, project)
+    const items = [home.item, ...linkItems]
+    plans.push({ project, title: home.title, items, blocked: items.some(i => i.status === 'conflict') })
   }
   return {
     scope,
