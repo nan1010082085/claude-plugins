@@ -1,0 +1,72 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { discoverProjects, plan } from '../src/core.js'
+import { InputError, type Config } from '../src/config.js'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+let root: string
+let workRoot: string
+let vaultRoot: string
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'vault-sync-discover-'))
+  workRoot = join(root, 'work')
+  vaultRoot = join(workRoot, 'vault')
+  mkdirSync(vaultRoot, { recursive: true })
+})
+
+afterEach(() => {
+  rmSync(root, { recursive: true, force: true })
+})
+
+const config = (extra: Partial<Config> = {}): Config => ({ workRoot, vaultRoot, exclude: ['excluded'], ...extra })
+const mkdir = (name: string) => mkdirSync(join(workRoot, name))
+const touch = (name: string) => writeFileSync(join(workRoot, name), '')
+
+describe('discoverProjects', () => {
+  it('保留一级真实目录，跳过普通文件', async () => {
+    mkdir('alpha')
+    touch('a-file')
+    expect(await discoverProjects(config())).toEqual(['alpha'])
+  })
+
+  it('默认排除隐藏目录、node_modules 与 vault 自身', async () => {
+    mkdir('keep')
+    mkdir('.hidden')
+    mkdir('node_modules')
+    mkdir('excluded')
+    expect(await discoverProjects(config())).toEqual(['keep'])
+  })
+
+  it('跳过一级目录符号链接', async () => {
+    mkdir('keep')
+    mkdir('outside')
+    symlinkSync(join(workRoot, 'outside'), join(workRoot, 'link'))
+    expect(await discoverProjects(config())).toEqual(['keep', 'outside'])
+  })
+
+  it('结果按目录名升序', async () => {
+    mkdir('beta')
+    mkdir('alpha')
+    mkdir('Gamma')
+    expect(await discoverProjects(config())).toEqual(['Gamma', 'alpha', 'beta'])
+  })
+
+  it('无 exclude 配置也可工作', async () => {
+    mkdir('alpha')
+    expect(await discoverProjects(config({ exclude: undefined }))).toEqual(['alpha'])
+  })
+})
+
+describe('plan 范围校验', () => {
+  it('未知项目名抛 InputError', async () => {
+    mkdir('alpha')
+    await expect(plan(config(), { project: 'nope' })).rejects.toThrow(InputError)
+    await expect(plan(config(), { project: 'nope' })).rejects.toThrow(/未知项目/)
+  })
+
+  it('workRoot 不存在时抛 ENOENT', async () => {
+    await expect(plan(config({ workRoot: join(root, 'missing') }), { all: true })).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+})
