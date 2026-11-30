@@ -10,6 +10,7 @@ import { setupAllDetected, setupInteractive } from './setup.js'
 import { initWizard, swapModelWizard, testConnection } from './tui.js'
 import { doctor } from './doctor.js'
 import { runClaudeWrapped } from './wrap-claude.js'
+import { cleanupResidue, findResidues } from './cleanup.js'
 
 const require = createRequire(import.meta.url)
 const { version, description } = require('../package.json') as {
@@ -76,6 +77,21 @@ program
   .command('doctor')
   .description('检查配置完整性与各终端接线状态')
   .action(async () => doctor())
+
+program
+  .command('cleanup')
+  .description('清理未安装宿主上的 vision-relay 残留（混合配置只摘条目，宿主自有内容不动）')
+  .option('--dry-run', '只列出将清理什么，不落盘')
+  .action((opts: { dryRun?: boolean }) => {
+    const items = findResidues()
+    if (!items.length) {
+      console.log('没有可清理的 vision-relay 残留（已安装宿主的接线不会被清理）')
+      return
+    }
+    const log = cleanupResidue(items, Boolean(opts.dryRun))
+    for (const line of log) console.log(`  ${line}`)
+    console.log(opts.dryRun ? `共 ${items.length} 项待清理（--dry-run 未执行）` : `共清理 ${items.length} 项`)
+  })
 
 program
   .command('claude')

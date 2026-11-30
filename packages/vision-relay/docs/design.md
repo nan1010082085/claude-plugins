@@ -63,6 +63,19 @@ Pi 官方文档（earendil-works/pi）。三方互证的结论已并入上方「
   + 浏览器登录）。vision-relay 未来可把 agy 接成 `describe` 的免费引擎后端
 - 所有 skill/MCP 落盘位置均经市场产品（modlens skill 表）与官方文档核实，无猜测路径
 
+### cleanup 命令（2026-11-30，残留清理）
+
+`vision-relay cleanup [--dry-run]`——清理**未安装宿主**上的 vision-relay 残留：
+
+- **整文件**（commands/vision.md、skills/vision/SKILL.md 等 vision 专属文件）→ 删除文件及空目录
+- **混合配置**（opencode.json / mcp.json / settings.json / hooks.json / config.toml）→ **外科手术式**
+  只摘除 vision-relay 条目（JSON 删 `mcpServers| mcp` 下的 `vision-relay` 键；hooks.json 逐事件剔除
+  command 含 vision-relay 的 hook；TOML 删 `[mcp_servers.vision-relay]` 段），其余内容一字不动
+- **宿主自有配置不含 vision-relay 痕迹的，绝不触碰**（doctor 的「宿主自有配置」行就是这类）
+- 失效机制文件 `~/.codex/prompts/vision.md` 无论宿主是否安装都清理（死位置）
+- 共享 skill `~/.agents/skills/vision/` 仅当 Pi 与 opencode 均未安装时才删
+- `--dry-run` 只列出将清理什么不落盘；已安装宿主的接线不动（要断线是另一个命令，暂不提供）
+
 ### 终端检测策略（2026-11-30，假绿灯修复）
 
 **先查本地 CLI/App，再查配置。配置文件存在 ≠ 终端存在。**

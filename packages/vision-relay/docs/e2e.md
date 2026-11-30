@@ -123,6 +123,7 @@
 | 0.10.6 | 识别完成时用户可见简报：hook `systemMessage`、MCP/describe 结果头、会话改写 stderr、/vision 要求先告知用户 |
 | 0.13.0 | 新增 `--quiet` 选项：静默模式不输出启动诊断信息，减少终端缓冲区占用 |
 | 0.14.0 | 多宿主真实性重审：doctor 先查 CLI 再查配置（假绿灯修复）、Codex /vision 改 skill（`$vision`）、新增 Pi / Gemini CLI 接入、Antigravity 检测（原生多模态不写入）、共享 skill `~/.agents/skills/` |
+| 0.14.1 | 新增 `cleanup` 命令：清理未安装宿主上的 vision-relay 残留（混合配置外科摘除，宿主自有内容零触碰） |
 
 ## 用法验收清单（0.10.2）
 
@@ -154,3 +155,11 @@
 - [x] Pi 官方文档复核：`~/.pi/agent/mcp.json`（docs/mcp.md）、skills `~/.agents/skills/`（docs/skills.md）
 - [ ] 真实 Pi 会话：`/skill:vision ./x.png 这是什么` 与 MCP `vision_describe` 均可用
 - [ ] 真实 Gemini CLI 会话：skill 触发 / MCP `vision_describe` 可用
+
+## cleanup 命令（2026-11-30，残留清理）
+
+- [x] `cleanup --dry-run` 只预览不落盘；精准命中未安装宿主的 vision-relay 痕迹
+- [x] 混合配置外科手术：opencode.json 摘除 `mcp.vision-relay` 后 `$schema`/其他键保留（本机实测）
+- [x] hooks.json 逐事件剔除 vision-relay hook、TOML 摘 `[mcp_servers.vision-relay]` 段（单测覆盖）
+- [x] 宿主自有配置（无 vision-relay 痕迹）零触碰（单测 + 本机 Pi/Gemini 实测）
+- [x] 失效 `~/.codex/prompts/vision.md` 无论宿主安装与否都清（单测）

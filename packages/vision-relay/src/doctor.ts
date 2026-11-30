@@ -219,6 +219,7 @@ export async function doctor(): Promise<void> {
       if (vrLeftover.length) {
         console.log(`  ${pc.dim('○')} ${TERMINAL_LABELS[t]} ${pc.dim('- 未安装（vision-relay 配置残留，装 CLI 后才生效）')}`)
         for (const d of vrLeftover) console.log(`      ${pc.dim(`· 残留 ${d.label}: ${d.path}`)}`)
+        console.log(`      ${pc.dim('  运行 vision-relay cleanup 可清理（--dry-run 预览）')}`)
       } else if (ownConfig.length) {
         console.log(
           `  ${pc.dim('○')} ${TERMINAL_LABELS[t]} ${pc.dim(`- 未安装（检测到宿主自有配置，未含 vision-relay: ${ownConfig.map((d) => d.path).join(', ')}）`)}`,

@@ -1,7 +1,7 @@
 # vision-relay
 
 **为无视觉能力的编码模型中转图片理解。**
-当前版本：**0.14.0**（[npm](https://www.npmjs.com/package/vision-relay)）
+当前版本：**0.14.1**（[npm](https://www.npmjs.com/package/vision-relay)）
 
 编码模型（DeepSeek、GLM、Qwen 等）看不了图时，先用你配置的**视觉模型**出文字，再交给编码模型改代码。
 
@@ -145,6 +145,7 @@ vision-relay claude -q -c    # 静默 + 继续上一个会话
 | `claude` | 会话包装启动 Claude（粘贴改写）——**仅此一个包装命令**，无 `codex`/`cursor` 包装 |
 | `test` | 1×1 测试图验证视觉 API |
 | `doctor` | 三层诊断：CLI 是否安装 → 是否接线 → 通道是否有效 |
+| `cleanup [--dry-run]` | 清理**未安装宿主**上的 vision-relay 残留（混合配置只摘条目，宿主自有内容不动） |
 
 斜杠命令：`/vision` · `/vision-config` · `/vision-doctor`
 别名：`vr`（等同 `vision-relay`）
