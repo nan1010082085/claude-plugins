@@ -1,0 +1,141 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { mkdirSync, mkdtempSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync, existsSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const exec = promisify(execFile)
+const cliPath = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'dist', 'index.js')
+
+let root: string
+let workRoot: string
+let vaultRoot: string
+let xdg: string
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'vault-sync-cli-'))
+  workRoot = join(root, 'work')
+  vaultRoot = join(root, 'vault')
+  xdg = join(root, 'xdg')
+  mkdirSync(xdg, { recursive: true })
+  mkdirSync(vaultRoot, { recursive: true })
+  for (const name of ['alpha', 'beta']) {
+    mkdirSync(join(workRoot, name), { recursive: true })
+    writeFileSync(join(workRoot, name, 'README.md'), '# ' + name)
+    writeFileSync(join(workRoot, name, 'CLAUDE.md'), '# c')
+    writeFileSync(join(workRoot, name, 'AGENTS.md'), '# a')
+    mkdirSync(join(workRoot, name, 'docs'))
+  }
+})
+
+afterEach(() => {
+  rmSync(root, { recursive: true, force: true })
+})
+
+interface Run {
+  code: number
+  stdout: string
+  stderr: string
+}
+
+async function cli(args: string[]): Promise<Run> {
+  try {
+    const { stdout, stderr } = await exec(process.execPath, [cliPath, ...args, '--work-root', workRoot, '--vault-root', vaultRoot], {
+      env: { ...process.env, XDG_CONFIG_HOME: xdg },
+    })
+    return { code: 0, stdout, stderr }
+  } catch (error) {
+    const e = error as { code?: number; stdout?: string; stderr?: string }
+    return { code: e.code ?? 1, stdout: e.stdout ?? '', stderr: e.stderr ?? '' }
+  }
+}
+
+function snapshot(dir: string): string[] {
+  const out: string[] = []
+  const walk = (d: string) => {
+    for (const entry of readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const full = join(d, entry.name)
+      const rel = full.slice(dir.length + 1)
+      if (entry.isSymbolicLink()) out.push(rel + ' -> ' + readlinkSync(full))
+      else if (entry.isDirectory()) {
+        out.push(rel + '/')
+        walk(full)
+      } else out.push(rel + ' ' + statSync(full).size)
+    }
+  }
+  try {
+    walk(dir)
+  } catch {
+    out.push('(missing)')
+  }
+  return out
+}
+
+describe('vault-sync CLI', () => {
+  it('--help 与 --version 正常', async () => {
+    const help = await cli(['--help'])
+    expect(help.code).toBe(0)
+    expect(help.stdout).toContain('vault-sync')
+    expect(help.stdout).toContain('--check')
+    const version = await cli(['--version'])
+    expect(version.code).toBe(0)
+    expect(version.stdout.trim()).toMatch(/^\d+\.\d+\.\d+$/)
+  })
+
+  it('旧调用一：无参数全量同步', async () => {
+    const run = await cli([])
+    expect(run.code).toBe(0)
+    expect(existsSync(join(vaultRoot, 'projects', 'alpha', 'README.md'))).toBe(true)
+    expect(existsSync(join(vaultRoot, 'projects', 'beta', 'index.md'))).toBe(true)
+  })
+
+  it('旧调用二：单项目同步只影响该项目', async () => {
+    const run = await cli(['alpha'])
+    expect(run.code).toBe(0)
+    expect(existsSync(join(vaultRoot, 'projects', 'alpha', 'index.md'))).toBe(true)
+    expect(existsSync(join(vaultRoot, 'projects', 'beta'))).toBe(false)
+  })
+
+  it('旧调用三：--check 只读，有待同步项仍退出 0', async () => {
+    const before = snapshot(root)
+    const run = await cli(['--check'])
+    expect(run.code).toBe(0)
+    expect(snapshot(root)).toEqual(before)
+  })
+
+  it('--check --json 输出含 projects/counts 的合法 JSON', async () => {
+    const run = await cli(['--check', '--json'])
+    expect(run.code).toBe(0)
+    const report = JSON.parse(run.stdout)
+    expect(Array.isArray(report.projects)).toBe(true)
+    expect(report.counts).toMatchObject({ ok: expect.any(Number), todo: expect.any(Number), conflict: 0, manual: 0 })
+    expect(report.counts.todo).toBeGreaterThan(0)
+  })
+
+  it('同步遇冲突退出 1，已应用项仍生效', async () => {
+    const alphaVault = join(vaultRoot, 'projects', 'alpha')
+    mkdirSync(alphaVault, { recursive: true })
+    writeFileSync(join(root, 'elsewhere.md'), 'x')
+    symlinkSync(join(root, 'elsewhere.md'), join(alphaVault, 'README.md'))
+    const run = await cli([])
+    expect(run.code).toBe(1)
+    expect(existsSync(join(vaultRoot, 'projects', 'beta', 'index.md'))).toBe(true)
+  })
+
+  it('未知项目退出 1，stderr 含文案', async () => {
+    const run = await cli(['nope'])
+    expect(run.code).toBe(1)
+    expect(run.stderr).toContain('未知项目')
+  })
+
+  it('--json 同步结果含 applied/failed', async () => {
+    const run = await cli(['--json'])
+    expect(run.code).toBe(0)
+    const result = JSON.parse(run.stdout)
+    expect(Array.isArray(result.applied)).toBe(true)
+    expect(Array.isArray(result.failed)).toBe(true)
+    expect(result.applied.length).toBeGreaterThan(0)
+  })
+})
