@@ -249,12 +249,16 @@ export async function plan(config: Config, scope: Scope): Promise<Plan> {
     const items = [home.item, ...linkItems]
     plans.push({ project, title: home.title, items, blocked: items.some(i => i.status === 'conflict') })
   }
+  const counts: Counts = { ok: 0, todo: 0, conflict: 0, manual: 0 }
+  for (const p of plans) {
+    for (const item of p.items) counts[item.status] += 1
+  }
   return {
     scope,
     workRoot: resolve(config.workRoot),
     vaultRoot: resolve(config.vaultRoot),
     projects: plans,
-    counts: { ok: 0, todo: 0, conflict: 0, manual: 0 },
+    counts,
   }
 }
 
