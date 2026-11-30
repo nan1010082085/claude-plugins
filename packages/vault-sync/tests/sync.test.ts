@@ -3,7 +3,7 @@ import { plan, sync } from '../src/core.js'
 import type { Config } from '../src/config.js'
 import { END, START } from '../src/homepage.js'
 import {
-  chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, rmSync,
+  chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, rmSync,
   statSync, symlinkSync, writeFileSync, unlinkSync,
 } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
@@ -158,5 +158,20 @@ describe('sync', () => {
     const betaAfter = snapshot(join(vaultRoot, 'projects'))
     // beta 目录应完全不变（不存在则保持不存在）
     expect(betaAfter.filter(p => p.startsWith('beta'))).toEqual(betaBefore.filter(p => p.startsWith('beta')))
+  })
+
+  it('项目分析 I/O 失败时其他项目照常同步', async () => {
+    chmodSync(join(workRoot, 'alpha'), 0o000)
+    try {
+      const result = await sync(config(), { all: true })
+      expect(result.failed).toEqual([])
+      expect(result.applied.length).toBeGreaterThan(0)
+      expect(result.applied.every(p => p.startsWith('projects/beta/'))).toBe(true)
+      expect(result.plan.projects.find(x => x.project === 'alpha')?.blocked).toBe(true)
+      expect(existsSync(join(vaultRoot, 'projects', 'beta', 'index.md'))).toBe(true)
+      expect(existsSync(join(vaultRoot, 'projects', 'alpha'))).toBe(false)
+    } finally {
+      chmodSync(join(workRoot, 'alpha'), 0o755)
+    }
   })
 })

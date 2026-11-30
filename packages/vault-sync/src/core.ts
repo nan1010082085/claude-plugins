@@ -53,8 +53,13 @@ export interface SyncResult {
   failed: { path: string; error: string }[]
 }
 
+/** 路径同一性：真实路径（不存在时退回词法 resolve），避免符号链接拼写把同一物理目录当成两个 */
+async function real(path: string): Promise<string> {
+  return realpath(path).catch(() => resolve(path))
+}
+
 export async function discoverProjects(config: Config): Promise<string[]> {
-  const vault = resolve(config.vaultRoot)
+  const vault = await real(config.vaultRoot)
   const entries = await readdir(config.workRoot, { withFileTypes: true })
   const excluded = new Set(config.exclude ?? [])
   const projects: string[] = []
@@ -62,7 +67,7 @@ export async function discoverProjects(config: Config): Promise<string[]> {
     if (!entry.isDirectory() || entry.isSymbolicLink()) continue
     const name = entry.name
     if (name.startsWith('.') || name === 'node_modules' || excluded.has(name)) continue
-    if (resolve(config.workRoot, name) === vault) continue
+    if (await real(join(config.workRoot, name)) === vault) continue
     projects.push(name)
   }
   return projects.sort()
@@ -247,15 +252,25 @@ export async function plan(config: Config, scope: Scope): Promise<Plan> {
   const selected = 'project' in scope ? [scope.project] : projects
   const plans: ProjectPlan[] = []
   for (const project of selected) {
-    const linkItems = await analyzeLinks(config, project)
-    if (linkItems.some(i => i.kind === 'project')) {
-      // 项目目录本身异常：只报告该冲突，不再分析主页与入口
-      plans.push({ project, title: await displayName(resolve(config.workRoot, project)), items: linkItems, blocked: true })
-      continue
+    try {
+      const linkItems = await analyzeLinks(config, project)
+      if (linkItems.some(i => i.kind === 'project')) {
+        // 项目目录本身异常：只报告该冲突，不再分析主页与入口
+        plans.push({ project, title: await displayName(resolve(config.workRoot, project)), items: linkItems, blocked: true })
+        continue
+      }
+      const home = await analyzeHomepage(config, project)
+      const items = [home.item, ...linkItems]
+      plans.push({ project, title: home.title, items, blocked: items.some(i => i.status === 'conflict') })
+    } catch (error) {
+      // 单项目分析失败（I/O 等）报告为冲突并继续，不拖垮其他项目
+      plans.push({
+        project,
+        title: project,
+        items: [{ path: 'projects/' + project, kind: 'project', status: 'conflict', detail: '项目分析失败：' + message(error) }],
+        blocked: true,
+      })
     }
-    const home = await analyzeHomepage(config, project)
-    const items = [home.item, ...linkItems]
-    plans.push({ project, title: home.title, items, blocked: items.some(i => i.status === 'conflict') })
   }
   const counts: Counts = { ok: 0, todo: 0, conflict: 0, manual: 0 }
   for (const p of plans) {
@@ -317,11 +332,18 @@ async function applyItem(config: Config, project: string, item: PlanItem): Promi
   throw new Error('未知动作: ' + String(item.action))
 }
 
+/** 跨进程锁目标：按 Vault 真实路径散列，CLI 与 DSH 不同拼写也锁同一把 */
+export async function lockTarget(vaultRoot: string): Promise<string> {
+  return join(tmpdir(), 'vault-sync-' + createHash('sha256').update(await real(vaultRoot)).digest('hex').slice(0, 16) + '.lock')
+}
+
+/** 有界重试：总等待 < 2 分钟，防止锁被长期持有时永久挂起 */
+export const LOCK_RETRY_OPTIONS = { factor: 1.2, minTimeout: 50, retries: 40, maxTimeout: 5_000 } as const
+
 export async function sync(config: Config, scope: Scope): Promise<SyncResult> {
-  const lockTarget = join(tmpdir(), 'vault-sync-' + createHash('sha256').update(resolve(config.vaultRoot)).digest('hex').slice(0, 16) + '.lock')
-  const release = await lockfile.lock(lockTarget, {
+  const release = await lockfile.lock(await lockTarget(config.vaultRoot), {
     realpath: false,
-    retries: { factor: 1.2, minTimeout: 50, retries: 100 },
+    retries: LOCK_RETRY_OPTIONS,
     stale: 30_000,
   })
   try {

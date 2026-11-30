@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { plan, type Plan } from '../src/core.js'
 import type { Config } from '../src/config.js'
-import { mkdirSync, mkdtempSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync, unlinkSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync, unlinkSync, chmodSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -97,5 +97,21 @@ describe('plan 组装', () => {
     await plan(config(), { all: true })
     await plan(config(), { project: 'alpha' })
     expect(snapshot(root)).toEqual(before)
+  })
+
+  it('项目分析 I/O 失败不拖垮其他项目', async () => {
+    chmodSync(join(workRoot, 'alpha'), 0o000)
+    try {
+      const p = await plan(config(), { all: true })
+      const alpha = p.projects.find(x => x.project === 'alpha')
+      expect(alpha?.blocked).toBe(true)
+      expect(alpha?.items.some(i => i.status === 'conflict')).toBe(true)
+      const beta = p.projects.find(x => x.project === 'beta')
+      expect(beta?.blocked).toBe(false)
+      expect(beta?.items.some(i => i.status === 'todo')).toBe(true)
+      expect(p.counts.conflict).toBeGreaterThan(0)
+    } finally {
+      chmodSync(join(workRoot, 'alpha'), 0o755)
+    }
   })
 })

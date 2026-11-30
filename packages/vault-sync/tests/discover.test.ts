@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { discoverProjects, plan } from '../src/core.js'
+import { LOCK_RETRY_OPTIONS, discoverProjects, lockTarget, plan } from '../src/core.js'
 import { InputError, type Config } from '../src/config.js'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -56,6 +56,31 @@ describe('discoverProjects', () => {
   it('无 exclude 配置也可工作', async () => {
     mkdir('alpha')
     expect(await discoverProjects(config({ exclude: undefined }))).toEqual(['alpha'])
+  })
+
+  it('vaultRoot 以符号链接拼写时仍排除 Vault 自身', async () => {
+    mkdir('keep')
+    const link = join(root, 'v-link')
+    symlinkSync(vaultRoot, link)
+    expect(await discoverProjects(config({ vaultRoot: link }))).toEqual(['keep'])
+    expect(await discoverProjects(config())).toEqual(['keep'])
+  })
+})
+
+describe('锁目标与重试', () => {
+  it('lockTarget 对同一物理 Vault 的不同拼写一致', async () => {
+    const link = join(root, 'v-link')
+    symlinkSync(vaultRoot, link)
+    expect(await lockTarget(link)).toBe(await lockTarget(vaultRoot))
+  })
+
+  it('锁重试有界（防永久挂起）', () => {
+    const o = LOCK_RETRY_OPTIONS
+    expect(o.maxTimeout).toBeGreaterThan(0)
+    let total = 0
+    for (let k = 0; k <= o.retries; k++) total += Math.min(o.minTimeout * o.factor ** k, o.maxTimeout)
+    expect(total).toBeLessThan(120_000)
+    expect(total).toBeGreaterThan(5_000)
   })
 })
 
