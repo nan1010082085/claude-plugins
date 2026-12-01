@@ -1,6 +1,6 @@
-import { readFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { isAbsolute, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 
 export interface Config {
   workRoot: string
@@ -65,11 +65,18 @@ export function configPath(): string {
   return join(xdg && isAbsolute(xdg) ? xdg : join(homedir(), '.config'), 'vault-sync', 'config.json')
 }
 
+export async function saveConfig(config: Config, file: string = configPath()): Promise<string> {
+  const validated = validateConfig(config)
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(file, JSON.stringify(validated, null, 2) + '\n')
+  return file
+}
+
 export async function loadConfig(overrides: Partial<Config> = {}): Promise<Config> {
   const file = configPath()
   let saved: Record<string, unknown> = {}
   try {
-    const parsed: unknown = JSON.parse(await readFile(file, 'utf8'))
+    const parsed: unknown = JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, ''))
     if (!record(parsed)) throw new InputError('配置必须为 JSON 对象')
     saved = parsed
   } catch (error) {
