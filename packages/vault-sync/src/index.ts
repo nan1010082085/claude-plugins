@@ -37,7 +37,7 @@ function renderSync(result: SyncResult): string {
     lines.push('失败 ' + result.failed.length + ' 项：')
     for (const f of result.failed) lines.push('  ⚠ ' + f.path + '  ' + f.error)
   }
-  return lines.join('\n')
+  return lines.join('\n') + '\n'
 }
 
 interface Options {

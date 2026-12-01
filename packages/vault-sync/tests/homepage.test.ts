@@ -143,3 +143,20 @@ describe('updateHomepage', () => {
     expect(out).not.toContain('[旧]')
   })
 })
+
+describe('遗留 nit 修复', () => {
+  it('CR-only（经典 Mac）行尾的标记段可维护，不再误判冲突', () => {
+    const original = Buffer.from('# t\r' + START + '\r- [旧](旧)\r' + END + '\rtail')
+    const out = updateHomepage(original, 'proj', ['README.md'])
+    expect(out).toBeInstanceOf(Buffer)
+    const text = (out as Buffer).toString('utf8')
+    expect(text).toContain('- [README.md](/projects/proj/README.md)')
+    expect(text).not.toContain('[旧]')
+    expect(text.endsWith('rtail') || text.endsWith('\rtail')).toBe(true)
+  })
+
+  it('newHomepage 空标题回退项目名也做 Markdown 转义', () => {
+    const text = newHomepage('a*b', '', []).toString('utf8')
+    expect(text).toContain('# a\\*b')
+  })
+})

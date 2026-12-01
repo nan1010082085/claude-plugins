@@ -152,7 +152,7 @@ async function analyzeEntry(project: string, projectDir: string, vaultProjectDir
     throw error
   }
   if (!targetL.isSymbolicLink()) {
-    return { ...base, status: 'conflict', detail: targetL.isDirectory() ? '同名目录' : '同名普通文件' }
+    return { ...base, status: 'conflict', detail: targetL.isDirectory() ? '同名目录' : targetL.isFile() ? '同名普通文件' : '同名其他类型' }
   }
   let resolvedTarget: string
   try {
@@ -328,6 +328,11 @@ async function writeHomepage(target: string, previous: Buffer | null, next: Buff
   await mkdir(dirname(target), { recursive: true })
   const tmp = join(dirname(target), '.' + basename(target) + '.' + randomBytes(6).toString('hex') + '.tmp')
   try {
+    // 持锁期间清扫崩溃残留的同类临时文件（锁保证无并发写者）
+    const stale = new RegExp('^\\.' + basename(target).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\.[0-9a-f]+\\.tmp$')
+    for (const name of await readdir(dirname(target))) {
+      if (stale.test(name) && name !== basename(tmp)) await unlink(join(dirname(target), name)).catch(() => {})
+    }
     await writeFile(tmp, next)
     if (previous === null) {
       // 原子创建：目标已存在时 link 报 EEXIST，避免 rename 静默覆盖并发写入的手工主页

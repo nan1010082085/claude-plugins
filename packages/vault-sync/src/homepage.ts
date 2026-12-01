@@ -38,7 +38,8 @@ function segment(project: string, entries: readonly Entry[], deprecated: readonl
 }
 
 export function newHomepage(project: string, title: string, entries: readonly Entry[], deprecated: readonly Entry[] = []): Buffer {
-  const heading = title.replace(/[\r\n\x00-\x1f\x7f]/g, ' ').replace(/[\\<>&#*_\x60\[\]]/g, '\\$&').trim() || project
+  const escapeMd = (text: string) => text.replace(/[\r\n\x00-\x1f\x7f]/g, ' ').replace(/[\\<>&#*_\x60\[\]]/g, '\\$&').trim()
+  const heading = escapeMd(title) || escapeMd(project) || project
   return Buffer.from('# ' + heading + '\n\n## 文档\n\n' + START + '\n' + segment(project, entries, deprecated, '\n') + END + '\n')
 }
 
@@ -78,11 +79,11 @@ export function updateHomepage(original: Buffer, project: string, entries: reado
   if (starts.length === 0 && ends.length === 0) return undefined
   const start = starts[0]?.index
   const end = ends[0]?.index
-  const tail = start === undefined ? undefined : /^([\t ]*(\r?\n))/.exec(text.slice(start + START.length))
+  const tail = start === undefined ? undefined : /^([\t ]*(\r\n|\n|\r))/.exec(text.slice(start + START.length))
   const eol = tail?.[2]
-  const lineStart = (index: number) => index === 0 || text[index - 1] === '\n' || (index === 3 && text.startsWith('\xEF\xBB\xBF'))
+  const lineStart = (index: number) => index === 0 || text[index - 1] === '\n' || text[index - 1] === '\r' || (index === 3 && text.startsWith('\xEF\xBB\xBF'))
   if (starts.length !== 1 || ends.length !== 1 || start === undefined || end === undefined || !eol || !tail ||
-      start >= end || !lineStart(start) || !lineStart(end) || !/^(?:[\t ]*\r?\n|[\t ]*$)/.test(text.slice(end + END.length))) {
+      start >= end || !lineStart(start) || !lineStart(end) || !/^(?:[\t ]*(?:\r\n|\n|\r)|[\t ]*$)/.test(text.slice(end + END.length))) {
     throw new InputError('托管标记须各出现一次、独占一行并按 start、end 排列')
   }
   return Buffer.concat([

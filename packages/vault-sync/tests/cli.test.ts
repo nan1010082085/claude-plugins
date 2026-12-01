@@ -181,3 +181,11 @@ describe('init 与 doctor', () => {
     expect(run.stdout).toContain('workRoot')
   })
 })
+
+describe('文本输出收尾', () => {
+  it('同步文本输出以换行收尾', async () => {
+    const run = await cli(['alpha'])
+    expect(run.code).toBe(0)
+    expect(run.stdout.endsWith('\n')).toBe(true)
+  })
+})

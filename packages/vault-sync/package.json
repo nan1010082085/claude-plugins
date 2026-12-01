@@ -1,6 +1,6 @@
 {
   "name": "vault-sync-relay",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Link local project documentation into an Obsidian Vault, with a read-only sync plan",
   "type": "module",
   "license": "MIT",

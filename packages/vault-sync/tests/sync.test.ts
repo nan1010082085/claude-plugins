@@ -211,3 +211,13 @@ describe('sync', () => {
     }
   })
 })
+
+describe('残留 tmp 清扫', () => {
+  it('写入时清扫崩溃残留的 .index.md.*.tmp', async () => {
+    const betaVault = join(vaultRoot, 'projects', 'beta')
+    mkdirSync(betaVault, { recursive: true })
+    writeFileSync(join(betaVault, '.index.md.deadbeef.tmp'), '残留')
+    await sync(config(), { project: 'beta' })
+    expect(existsSync(join(betaVault, '.index.md.deadbeef.tmp'))).toBe(false)
+  })
+})
