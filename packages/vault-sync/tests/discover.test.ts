@@ -65,6 +65,21 @@ describe('discoverProjects', () => {
     expect(await discoverProjects(config({ vaultRoot: link }))).toEqual(['keep'])
     expect(await discoverProjects(config())).toEqual(['keep'])
   })
+
+  it('跳过包含 Vault 的容器目录', async () => {
+    rmSync(vaultRoot, { recursive: true, force: true })
+    mkdir('keep')
+    mkdir('notes')
+    const nested = join(workRoot, 'notes', 'vault')
+    mkdirSync(nested, { recursive: true })
+    expect(await discoverProjects(config({ vaultRoot: nested }))).toEqual(['keep'])
+  })
+
+  it('跳过 parseScope 无法定位的目录名（如含冒号）', async () => {
+    mkdir('keep')
+    mkdir('My:Project')
+    expect(await discoverProjects(config())).toEqual(['keep'])
+  })
 })
 
 describe('锁目标与重试', () => {

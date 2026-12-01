@@ -3,10 +3,20 @@ import { Command } from 'commander'
 import { createRequire } from 'node:module'
 import { loadConfig, message, parseScope } from './config.js'
 import { plan, sync, type Plan, type SyncResult } from './core.js'
+import { doctor } from './doctor.js'
+import { runInit } from './init.js'
 
 const { version } = createRequire(import.meta.url)('../package.json') as { version: string }
 
-const MARK: Record<string, string> = { ok: '✓', todo: '+', conflict: '⚠', manual: '·' }
+const MARK: Record<string, string> = { ok: '✓', todo: '+', conflict: '⚠', manual: '·', deprecated: '✗' }
+
+// 管道被提前关闭（如 `vault-sync --check | head`）时安静退出，不让 EPIPE 覆盖退出码
+for (const stream of [process.stdout, process.stderr]) {
+  stream.on('error', (error: NodeJS.ErrnoException) => {
+    if (error.code === 'EPIPE') process.exit(0)
+    throw error
+  })
+}
 
 function renderPlan(report: Plan): string {
   const lines: string[] = []
@@ -16,7 +26,7 @@ function renderPlan(report: Plan): string {
       lines.push('  ' + MARK[item.status] + ' ' + item.path + '  ' + item.detail + (item.action ? ' [' + item.action + ']' : ''))
     }
   }
-  lines.push('汇总: ok ' + report.counts.ok + ', todo ' + report.counts.todo + ', conflict ' + report.counts.conflict + ', manual ' + report.counts.manual)
+  lines.push('汇总: ok ' + report.counts.ok + ', todo ' + report.counts.todo + ', conflict ' + report.counts.conflict + ', manual ' + report.counts.manual + ', deprecated ' + report.counts.deprecated)
   return lines.join('\n') + '\n'
 }
 
@@ -39,7 +49,7 @@ interface Options {
 
 async function run(project: string | undefined, options: Options): Promise<number> {
   const config = await loadConfig({ workRoot: options.workRoot, vaultRoot: options.vaultRoot })
-  const scope = parseScope(project ? { project } : { all: true })
+  const scope = parseScope(project !== undefined ? { project } : { all: true })
   if (options.check) {
     const report = await plan(config, scope)
     process.stdout.write(options.json ? JSON.stringify(report, null, 2) + '\n' : renderPlan(report))
@@ -62,6 +72,34 @@ const program = new Command()
   .action(async (project: string | undefined, options: Options) => {
     try {
       process.exitCode = await run(project, options)
+    } catch (error) {
+      process.stderr.write(message(error) + '\n')
+      process.exitCode = 1
+    }
+  })
+
+program
+  .command('init')
+  .description('问答式生成配置文件')
+  .action(async () => {
+    try {
+      process.exitCode = await runInit()
+    } catch (error) {
+      process.stderr.write(message(error) + '\n')
+      process.exitCode = 1
+    }
+  })
+
+program
+  .command('doctor')
+  .description('环境与配置自检：Node/路径/权限/锁/PATH 入口/项目扫描（可用 --work-root/--vault-root 覆盖）')
+  .action(async (_options: unknown, command: Command) => {
+    try {
+      // 根命令的全局覆盖项；子命令重复声明同名 option 会被 Commander 吞值，故从 optsWithGlobals 取
+      const globals = command.optsWithGlobals<Options>()
+      const report = await doctor(await loadConfig({ workRoot: globals.workRoot, vaultRoot: globals.vaultRoot }))
+      process.stdout.write(report.lines.join('\n') + '\n')
+      process.exitCode = report.failures > 0 ? 1 : 0
     } catch (error) {
       process.stderr.write(message(error) + '\n')
       process.exitCode = 1

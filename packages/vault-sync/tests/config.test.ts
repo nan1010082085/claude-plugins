@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { configPath, loadConfig, parseScope, validateConfig } from '../src/config.js'
+import { configPath, loadConfig, parseScope, saveConfig, validateConfig } from '../src/config.js'
 import { InputError } from '../src/config.js'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -67,11 +68,35 @@ describe('loadConfig', () => {
     await expect(loadConfig({ workRoot: '/w', vaultRoot: 'v' })).rejects.toThrow(/必须为绝对路径/)
   })
 
+  it('配置文件带 UTF-8 BOM 也能解析', async () => {
+    const dir = join(xdg, 'vault-sync')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'config.json'), '\uFEFF' + JSON.stringify({ workRoot: '/w', vaultRoot: '/v' }))
+    const config = await loadConfig()
+    expect(config.workRoot).toBe('/w')
+    expect(config.vaultRoot).toBe('/v')
+  })
+
   it('配置文件为非法 JSON 时抛 InputError', async () => {
     writeConfig({})
     const dir = join(xdg, 'vault-sync')
     writeFileSync(join(dir, 'config.json'), '{ not json')
     await expect(loadConfig()).rejects.toThrow(InputError)
+  })
+})
+
+describe('saveConfig', () => {
+  it('写出的配置可被 loadConfig 原样读回', async () => {
+    const saved = { workRoot: '/w', vaultRoot: '/v', exclude: ['x'] }
+    await saveConfig(saved)
+    expect(await loadConfig()).toEqual(saved)
+  })
+
+  it('写 JSON 带换行收尾', async () => {
+    await saveConfig({ workRoot: '/w', vaultRoot: '/v' })
+    const text = await readFile(configPath(), 'utf8')
+    expect(text.endsWith('\n')).toBe(true)
+    expect(JSON.parse(text)).toMatchObject({ workRoot: '/w' })
   })
 })
 

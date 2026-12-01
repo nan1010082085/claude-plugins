@@ -1,15 +1,26 @@
 {
   "name": "vault-sync-relay",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Link local project documentation into an Obsidian Vault, with a read-only sync plan",
   "type": "module",
   "license": "MIT",
-  "bin": { "vault-sync": "dist/index.js" },
-  "exports": {
-    "./core": { "types": "./dist/core.d.ts", "import": "./dist/core.js" }
+  "bin": {
+    "vault-sync": "dist/index.js"
   },
-  "files": ["dist", "README.md", "LICENSE"],
-  "engines": { "node": ">=20" },
+  "exports": {
+    "./core": {
+      "types": "./dist/core.d.ts",
+      "import": "./dist/core.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "dev": "tsx src/index.ts",
@@ -17,6 +28,7 @@
     "prepack": "npm run build"
   },
   "dependencies": {
+    "@clack/prompts": "^0.11.0",
     "commander": "^14.0.0",
     "proper-lockfile": "^4.1.2"
   },
@@ -27,11 +39,20 @@
     "typescript": "^5.8.0",
     "vitest": "^3.2.0"
   },
-  "publishConfig": { "access": "public", "registry": "https://registry.npmjs.org" },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/nan1010082085/claude-plugins.git",
     "directory": "packages/vault-sync"
   },
-  "keywords": ["obsidian", "vault", "documentation", "symlink", "cli"]
+  "keywords": [
+    "obsidian",
+    "vault",
+    "documentation",
+    "symlink",
+    "cli"
+  ]
 }

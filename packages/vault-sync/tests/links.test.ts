@@ -70,14 +70,16 @@ describe('analyzeLinks（经 plan 检验）', () => {
     expect(itemOf(p, '/CLAUDE.md')?.detail).toContain('断链')
   })
 
-  it('源已移除、目标仍在 → manual 待人工处理；源缺目标缺 → 无条目', async () => {
+  it('源已移除、目标仍在 → deprecated 标记废弃；源缺目标缺 → 无条目', async () => {
     unlinkSync(join(projectDir, 'AGENTS.md'))
     symlinkSync(join(projectDir, 'AGENTS.md'), join(vaultProjectDir, 'AGENTS.md'))
     unlinkSync(join(projectDir, 'CLAUDE.md'))
     const p = await plan(config(), { project: 'proj' })
-    expect(itemOf(p, '/AGENTS.md')).toMatchObject({ status: 'manual' })
-    expect(itemOf(p, '/AGENTS.md')?.detail).toContain('待人工处理')
+    expect(itemOf(p, '/AGENTS.md')).toMatchObject({ status: 'deprecated' })
+    expect(itemOf(p, '/AGENTS.md')?.detail).toContain('废弃')
     expect(itemOf(p, '/CLAUDE.md')).toBeUndefined()
+    // 废弃不阻塞项目
+    expect(p.projects[0]?.blocked).toBe(false)
   })
 
   it('docs 源为普通文件 → conflict 源类型', async () => {

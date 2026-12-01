@@ -50,6 +50,7 @@ function countsOf(p: Plan) {
     todo: items.filter(i => i.status === 'todo').length,
     conflict: items.filter(i => i.status === 'conflict').length,
     manual: items.filter(i => i.status === 'manual').length,
+    deprecated: items.filter(i => i.status === 'deprecated').length,
   }
 }
 

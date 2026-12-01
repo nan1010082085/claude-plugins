@@ -79,6 +79,21 @@ describe('updateHomepage', () => {
     expect(out).not.toContain('README')
   })
 
+  it('废弃清单进托管段：废弃（N）标题 + 删除线行，行数可统计', () => {
+    const original = build('')
+    const out = updateHomepage(original, 'proj', ['README.md'], ['AGENTS.md', 'CLAUDE.md'])?.toString('utf8') ?? ''
+    expect(out).toContain('- [README.md](/projects/proj/README.md)')
+    expect(out).toContain('废弃（2）：')
+    expect(out).toContain('- ~~[AGENTS.md](/projects/proj/AGENTS.md)~~')
+    expect(out).toContain('- ~~[CLAUDE.md](/projects/proj/CLAUDE.md)~~')
+    expect(out.match(/~~/g)).toHaveLength(4)
+  })
+
+  it('无废弃清单时托管段只有链接', () => {
+    const out = updateHomepage(build(''), 'proj', ['README.md'])?.toString('utf8') ?? ''
+    expect(out).not.toContain('废弃')
+  })
+
   it('无标记返回 undefined', () => {
     expect(updateHomepage(Buffer.from('# 手工主页\n内容'), 'proj', [])).toBeUndefined()
   })
@@ -102,5 +117,29 @@ describe('updateHomepage', () => {
   it('start 在 end 之后抛 InputError', () => {
     const text = END + '\n\n' + START + '\n'
     expect(() => updateHomepage(Buffer.from(text), 'proj', [])).toThrow(InputError)
+  })
+
+  it('标记行尾随空白容忍，空白与换行原样保留', () => {
+    const original = Buffer.from(START + '  \r\n- [旧](旧)\r\n' + END + '\t\r\n尾部')
+    const out = updateHomepage(original, 'proj', ['README.md'])
+    expect(out).toBeInstanceOf(Buffer)
+    const text = (out as Buffer).toString('utf8')
+    expect(text).toContain(START + '  \r\n')
+    expect(text).toContain('- [README.md](/projects/proj/README.md)')
+    expect(text).toContain(END + '\t\r\n尾部')
+    expect(text).not.toContain('[旧]')
+  })
+
+  it('围栏代码块内的标记不算托管标记', () => {
+    const original = Buffer.from('```md\n' + START + '\n- [示例](keep)\n' + END + '\n```\n正文\n')
+    expect(updateHomepage(original, 'proj', ['README.md'])).toBeUndefined()
+  })
+
+  it('围栏外真标记生效，围栏内示例不被改写', () => {
+    const original = Buffer.from('```md\n' + START + '\n- [示例](keep)\n' + END + '\n```\n' + START + '\n- [旧](旧)\n' + END + '\n')
+    const out = updateHomepage(original, 'proj', ['README.md'])?.toString('utf8') ?? ''
+    expect(out).toContain('- [示例](keep)')
+    expect(out).toContain('- [README.md](/projects/proj/README.md)')
+    expect(out).not.toContain('[旧]')
   })
 })

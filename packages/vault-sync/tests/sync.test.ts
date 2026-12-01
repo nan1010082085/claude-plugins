@@ -3,7 +3,7 @@ import { plan, sync } from '../src/core.js'
 import type { Config } from '../src/config.js'
 import { END, START } from '../src/homepage.js'
 import {
-  chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, rmSync,
+  chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, realpathSync, rmSync,
   statSync, symlinkSync, writeFileSync, unlinkSync,
 } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
@@ -107,7 +107,7 @@ describe('sync', () => {
     expect(b.failed).toEqual([])
     expect(a.applied.length + b.applied.length).toBeGreaterThan(0)
     const after = await plan(config(), { all: true })
-    expect(after.counts).toEqual({ ok: after.counts.ok, todo: 0, conflict: 0, manual: 0 })
+    expect(after.counts).toEqual({ ok: after.counts.ok, todo: 0, conflict: 0, manual: 0, deprecated: 0 })
     for (const project of ['alpha', 'beta']) {
       const text = (await readFile(join(vaultRoot, 'projects', project, 'index.md'))).toString('utf8')
       expect(text.match(/<!-- vault-sync:start -->/g)).toHaveLength(1)
@@ -126,6 +126,23 @@ describe('sync', () => {
     expect(snapshot(alphaVault)).toEqual(before)
     expect(result.applied.every(p => p.startsWith('projects/beta/'))).toBe(true)
     expect(result.plan.projects.find(x => x.project === 'beta')?.items.some(i => i.status === 'todo')).toBe(false)
+  })
+
+  it('vaultRoot 经不同深度符号链接拼写时创建的链接仍指向真实源', async () => {
+    // root/v-link -> root/deep/vault：词法深度与真实深度不一致，相对链接必须按真实路径计算
+    const deepVault = join(root, 'deep', 'vault')
+    mkdirSync(deepVault, { recursive: true })
+    const vaultLink = join(root, 'v-link')
+    symlinkSync(deepVault, vaultLink)
+    const cfg = { workRoot, vaultRoot: vaultLink }
+    const result = await sync(cfg, { project: 'alpha' })
+    expect(result.failed).toEqual([])
+    const created = join(deepVault, 'projects', 'alpha', 'README.md')
+    expect(lstatSync(created).isSymbolicLink()).toBe(true)
+    expect(realpathSync(created)).toBe(realpathSync(join(workRoot, 'alpha', 'README.md')))
+    const after = await plan(cfg, { project: 'alpha' })
+    expect(after.counts.conflict).toBe(0)
+    expect(after.counts.todo).toBe(0)
   })
 
   it('已存在正确链接不重复执行（失败重试场景）', async () => {
@@ -158,6 +175,25 @@ describe('sync', () => {
     const betaAfter = snapshot(join(vaultRoot, 'projects'))
     // beta 目录应完全不变（不存在则保持不存在）
     expect(betaAfter.filter(p => p.startsWith('beta'))).toEqual(betaBefore.filter(p => p.startsWith('beta')))
+  })
+
+  it('源移除条目：文件不删、标废弃、进主页废弃清单可统计', async () => {
+    const betaVault = join(vaultRoot, 'projects', 'beta')
+    mkdirSync(betaVault, { recursive: true })
+    // AGENTS.md 源已移除但 vault 链接仍在
+    symlinkSync(join(workRoot, 'beta', 'AGENTS.md'), join(betaVault, 'AGENTS.md'))
+    unlinkSync(join(workRoot, 'beta', 'AGENTS.md'))
+    const result = await sync(config(), { project: 'beta' })
+    expect(result.failed).toEqual([])
+    // 文件永不删除
+    expect(lstatSync(join(betaVault, 'AGENTS.md')).isSymbolicLink()).toBe(true)
+    // 报告可统计
+    expect(result.plan.counts.deprecated).toBe(1)
+    // 主页托管段出现废弃清单
+    const text = (await readFile(join(betaVault, 'index.md'))).toString('utf8')
+    expect(text).toContain('废弃（1）：')
+    expect(text).toContain('- ~~[AGENTS.md](/projects/beta/AGENTS.md)~~')
+    expect(text).toContain('- [README.md](/projects/beta/README.md)')
   })
 
   it('项目分析 I/O 失败时其他项目照常同步', async () => {

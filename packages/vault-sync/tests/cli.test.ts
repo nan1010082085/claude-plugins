@@ -130,6 +130,14 @@ describe('vault-sync CLI', () => {
     expect(run.stderr).toContain('未知项目')
   })
 
+  it('空项目名参数报错而非全量同步', async () => {
+    const run = await cli([''])
+    expect(run.code).toBe(1)
+    expect(run.stderr).toContain('project')
+    expect(existsSync(join(vaultRoot, 'projects', 'alpha'))).toBe(false)
+    expect(existsSync(join(vaultRoot, 'projects', 'beta'))).toBe(false)
+  })
+
   it('--json 同步结果含 applied/failed', async () => {
     const run = await cli(['--json'])
     expect(run.code).toBe(0)
@@ -137,5 +145,39 @@ describe('vault-sync CLI', () => {
     expect(Array.isArray(result.applied)).toBe(true)
     expect(Array.isArray(result.failed)).toBe(true)
     expect(result.applied.length).toBeGreaterThan(0)
+  })
+})
+
+describe('init 与 doctor', () => {
+  it('init 在非交互终端拒绝并指引', async () => {
+    const run = await cli(['init'])
+    expect(run.code).toBe(1)
+    expect(run.stderr).toContain('交互式终端')
+    expect(run.stderr).toContain('config')
+  })
+
+  it('doctor 健康环境退出 0，输出含关键检查且尊重覆盖参数', async () => {
+    const run = await cli(['doctor'])
+    expect(run.code).toBe(0)
+    for (const key of ['Node', 'workRoot', 'vaultRoot', '锁目录', 'PATH', '项目']) {
+      expect(run.stdout).toContain(key)
+    }
+    // 必须诊断的是 --work-root 指定的夹具，而不是真实机器配置
+    expect(run.stdout).toContain(workRoot)
+    expect(run.stdout).not.toContain('/Users/yangdongnan/work')
+  })
+
+  it('doctor 发现失败退出 1（坏配置文件，不带覆盖参数）', async () => {
+    mkdirSync(join(xdg, 'vault-sync'), { recursive: true })
+    writeFileSync(join(xdg, 'vault-sync', 'config.json'), JSON.stringify({ workRoot: join(root, 'missing'), vaultRoot }))
+    let run: Run = { code: 0, stdout: '', stderr: '' }
+    try {
+      await exec(process.execPath, [cliPath, 'doctor'], { env: { ...process.env, XDG_CONFIG_HOME: xdg } })
+    } catch (error) {
+      const e = error as { code?: number; stdout?: string; stderr?: string }
+      run = { code: e.code ?? 1, stdout: e.stdout ?? '', stderr: e.stderr ?? '' }
+    }
+    expect(run.code).toBe(1)
+    expect(run.stdout).toContain('workRoot')
   })
 })
