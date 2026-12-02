@@ -225,3 +225,11 @@ describe('mcp 覆盖参数', () => {
     expect(report.workRoot).toBe(workRoot)
   })
 })
+
+describe('sync 消歧入口', () => {
+  it('vault-sync sync <项目> 可同步与子命令同名之外的项目', async () => {
+    const run = await cli(['sync', 'alpha'])
+    expect(run.code).toBe(0)
+    expect(existsSync(join(vaultRoot, 'projects', 'alpha', 'index.md'))).toBe(true)
+  })
+})

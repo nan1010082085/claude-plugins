@@ -100,6 +100,12 @@ export async function doctor(config: Config): Promise<DoctorReport> {
   // 项目扫描试跑
   try {
     const report = await plan(config, { all: true })
+    const reserved = new Set(['init', 'doctor', 'setup', 'mcp', 'sync'])
+    for (const p of report.projects) {
+      if (reserved.has(p.project)) {
+        warn('项目名「' + p.project + '」与子命令同名，同步它请用 vault-sync sync ' + p.project)
+      }
+    }
     const c = report.counts
     ok('项目 ' + report.projects.length + ' 个：ok ' + c.ok + ' / todo ' + c.todo + ' / conflict ' + c.conflict + ' / manual ' + c.manual + ' / deprecated ' + c.deprecated)
     if (c.conflict > 0) warn('存在 ' + c.conflict + ' 项冲突，详见 vault-sync --check')

@@ -72,3 +72,12 @@ describe('PATH 入口分类', () => {
     }
   })
 })
+
+describe('保留名预警', () => {
+  it('项目名与子命令同名时 doctor 警示', async () => {
+    mkdirSync(join(workRoot, 'mcp'), { recursive: true })
+    writeFileSync(join(workRoot, 'mcp', 'README.md'), '# mcp')
+    const report = await doctor(config())
+    expect(report.lines.join('\n')).toContain('同名')
+  })
+})

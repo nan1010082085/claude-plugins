@@ -117,6 +117,20 @@ program
   })
 
 program
+  .command('sync')
+  .description('同步（消歧入口：项目名与 init/doctor/setup/mcp 同名时用 vault-sync sync <项目>）')
+  .argument('[project]', '只处理这个一级目录名')
+  .action(async (project: string | undefined, _options: unknown, command: Command) => {
+    try {
+      // 子命令不重复声明根命令的同名 option（会被 Commander 吞值）；从全局取
+      process.exitCode = await run(project, command.optsWithGlobals<Options>())
+    } catch (error) {
+      process.stderr.write(message(error) + '\n')
+      process.exitCode = 1
+    }
+  })
+
+program
   .command('setup')
   .description('接线已安装宿主：Claude Code / Codex 的 MCP 配置与 skill（幂等，只补缺失项）')
   .action(async () => {

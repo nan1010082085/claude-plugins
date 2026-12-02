@@ -135,6 +135,28 @@ describe('vault-sync MCP server', () => {
     expect((msg.result as { tools: unknown[] }).tools).toHaveLength(2)
   })
 
+  it('非 JSON 行回 -32700 Parse error 帧', async () => {
+    proc.stdin.write('not-json-at-all\n')
+    const msg = await new Promise<Record<string, unknown>>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('parse error 帧缺失')), 4000)
+      const prev = session.pending
+      // id:null 帧走原始输出捕获
+      session.pending = new Map()
+      const check = (chunk: string) => {
+        for (const line of chunk.split('\n')) {
+          if (line.includes('-32700')) {
+            clearTimeout(timer)
+            proc.stdout.off('data', check)
+            session.pending = prev
+            resolve(JSON.parse(line))
+          }
+        }
+      }
+      proc.stdout.on('data', check)
+    })
+    expect((msg.error as { code?: number }).code).toBe(-32700)
+  })
+
   it('带 id 的畸形 method 回错误帧，不静默挂起', async () => {
     proc.stdin.write('{"jsonrpc":"2.0","id":555,"method":123}\n')
     const msg = await new Promise<Record<string, unknown>>((resolve, reject) => {

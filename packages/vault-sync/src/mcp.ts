@@ -123,7 +123,8 @@ export async function runMcpServer(overrides: { workRoot?: string; vaultRoot?: s
       try {
         void handleMessage(JSON.parse(line)).catch(() => {})
       } catch {
-        // 非 JSON 行忽略
+        // 非 JSON 行：按 JSON-RPC 回 -32700 Parse error（id 为 null），避免客户端静默挂起
+        send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } })
       }
     }
   })
@@ -136,7 +137,7 @@ export async function runMcpServer(overrides: { workRoot?: string; vaultRoot?: s
         try {
           void handleMessage(JSON.parse(rest)).catch(() => {})
         } catch {
-          // 非 JSON 尾包忽略
+          send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } })
         }
       }
       resolve()
