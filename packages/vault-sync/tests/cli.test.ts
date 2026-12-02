@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import { mkdirSync, mkdtempSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -187,5 +187,41 @@ describe('文本输出收尾', () => {
     const run = await cli(['alpha'])
     expect(run.code).toBe(0)
     expect(run.stdout.endsWith('\n')).toBe(true)
+  })
+})
+
+describe('mcp 覆盖参数', () => {
+  it('mcp 尊重 --work-root/--vault-root（不静默丢弃）', async () => {
+    const probe = spawn(process.execPath, [cliPath, 'mcp', '--work-root', workRoot, '--vault-root', vaultRoot], {
+      env: { ...process.env, XDG_CONFIG_HOME: join(root, 'empty-xdg') },
+    })
+    const check = await new Promise<Record<string, any>>((resolve, reject) => {
+      let buf = ''
+      const timer = setTimeout(() => reject(new Error('mcp 无响应: ' + buf)), 5000)
+      probe.stdout.setEncoding('utf8')
+      probe.stdout.on('data', (c: string) => {
+        buf += c
+        let idx: number
+        while ((idx = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, idx)
+          buf = buf.slice(idx + 1)
+          if (!line.trim()) continue
+          try {
+            const msg = JSON.parse(line)
+            if (msg.id === 2) {
+              clearTimeout(timer)
+              resolve(msg)
+            }
+          } catch {}
+        }
+      })
+      probe.once('exit', () => { clearTimeout(timer); reject(new Error('mcp 提前退出')) })
+      probe.stdin.write('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}\n')
+      probe.stdin.write('{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"vault_sync_check","arguments":{}}}\n')
+    })
+    probe.kill()
+    expect(check).toBeTruthy()
+    const report = JSON.parse(check.result.content[0].text)
+    expect(report.workRoot).toBe(workRoot)
   })
 })

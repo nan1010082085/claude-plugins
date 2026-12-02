@@ -34,7 +34,8 @@ export function parseScope(input: unknown = {}, { requireExplicit = false } = {}
   }
   const { project, all } = input
   if (project !== undefined) {
-    if (!directoryName(project) || project.startsWith('.') || all !== undefined) {
+    // all:false 与 project 同现表意明确（就是单项目），只有 all:true 才算冲突
+    if (!directoryName(project) || project.startsWith('.') || all === true) {
       throw new InputError('project 必须为单个项目目录名，且不能同时指定 all')
     }
     return { project }

@@ -132,7 +132,7 @@ describe('parseScope', () => {
 
   it('拒绝 project 与 all 并存及未知字段', () => {
     expect(() => parseScope({ project: 'a', all: true })).toThrow(InputError)
-    expect(() => parseScope({ project: 'a', all: false })).toThrow(InputError)
+    expect(parseScope({ project: 'a', all: false })).toEqual({ project: 'a' })
     expect(() => parseScope({ other: 1 })).toThrow(InputError)
     expect(() => parseScope({ all: 'yes' })).toThrow(InputError)
   })

@@ -23,7 +23,7 @@ const APPLY_TOOL = {
   name: 'vault_sync_apply',
   description:
     '把本地项目文档同步进 Vault（写操作）：创建缺失的主页与软链接、更新主页托管段、标记废弃清单。' +
-    '永不删除任何文件；有冲突的项目整体跳过。必须显式给出 project=项目名 或 all=true（不接受省略）。' +
+    '永不删除用户文档与链接（仅清理自身崩溃残留的 .index.md.*.tmp 临时文件）；有冲突的项目整体跳过。必须显式给出 project=项目名 或 all=true（不接受省略）。' +
     '典型问题：「把这个项目同步到 Vault」「同步全部项目」。',
   inputSchema: {
     type: 'object' as const,
@@ -45,19 +45,25 @@ function send(msg: unknown): void {
   process.stdout.write(JSON.stringify(msg) + '\n')
 }
 
+let configOverrides: { workRoot?: string; vaultRoot?: string } = {}
+
 async function callTool(params: Record<string, unknown> | undefined): Promise<unknown> {
   const args = (params?.arguments ?? {}) as Record<string, unknown>
-  const project = typeof args.project === 'string' ? args.project : undefined
+  const rawProject = args.project
+  if (rawProject !== undefined && typeof rawProject !== 'string') {
+    return { content: [{ type: 'text', text: '[vault-sync] 错误: project 必须为字符串' }], isError: true }
+  }
+  const project = rawProject as string | undefined
   const all = args.all
   try {
     if (params?.name === CHECK_TOOL.name) {
-      const report = await plan(await loadConfig(), parseScope(project !== undefined ? { project } : {}))
+      const report = await plan(await loadConfig(configOverrides), parseScope(project !== undefined ? { project } : {}))
       return { content: [{ type: 'text', text: JSON.stringify(report, null, 2) }] }
     }
     if (params?.name === APPLY_TOOL.name) {
       // 写操作：必须项目名或显式 all: true（requireExplicit）
       const scope = parseScope({ project, all }, { requireExplicit: true })
-      const result = await sync(await loadConfig(), scope)
+      const result = await sync(await loadConfig(configOverrides), scope)
       return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] }
     }
     throw new Error('unknown tool: ' + String(params?.name) + '（可用工具: ' + CHECK_TOOL.name + '、' + APPLY_TOOL.name + '）')
@@ -67,13 +73,23 @@ async function callTool(params: Record<string, unknown> | undefined): Promise<un
 }
 
 async function handleMessage(msg: JsonRpcRequest): Promise<void> {
-  if (!msg || typeof msg.method !== 'string' || msg.method.startsWith('notifications/')) return
-  const { id, method, params } = msg
+  if (!msg || typeof msg !== 'object') return
+  const { id, params } = msg
+  const method = msg.method
+  if (typeof method !== 'string') {
+    // 畸形但带 id：必须回错误帧，否则客户端永久挂起；无 id 的静默忽略
+    if (id !== undefined) {
+      send({ jsonrpc: '2.0', id, error: { code: -32600, message: 'Invalid Request: method 必须为字符串' } })
+    }
+    return
+  }
+  // notification（含 notifications/ 前缀与无 id 请求）不回包
+  if (method.startsWith('notifications/') || id === undefined) return
   try {
     let result: unknown
     if (method === 'initialize') {
       result = {
-        protocolVersion: typeof params?.protocolVersion === 'string' ? params.protocolVersion : '2024-11-05',
+        protocolVersion: typeof params?.protocolVersion === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(params.protocolVersion) ? params.protocolVersion : '2024-11-05',
         capabilities: { tools: {} },
         serverInfo: { name: 'vault-sync-relay', version },
       }
@@ -93,7 +109,8 @@ async function handleMessage(msg: JsonRpcRequest): Promise<void> {
 }
 
 /** stdio MCP server：逐行 JSON-RPC，由宿主按需拉起；stdout 只输出协议，诊断走 stderr */
-export async function runMcpServer(): Promise<void> {
+export async function runMcpServer(overrides: { workRoot?: string; vaultRoot?: string } = {}): Promise<void> {
+  configOverrides = overrides
   let buf = ''
   process.stdin.setEncoding('utf8')
   process.stdin.on('data', (chunk: string) => {
@@ -111,7 +128,19 @@ export async function runMcpServer(): Promise<void> {
     }
   })
   await new Promise<void>(resolve => {
-    process.stdin.on('end', resolve)
+    process.stdin.on('end', () => {
+      // 尾包没有换行时也要处理，否则最后一条请求永远挂起
+      const rest = buf.trim()
+      buf = ''
+      if (rest) {
+        try {
+          void handleMessage(JSON.parse(rest)).catch(() => {})
+        } catch {
+          // 非 JSON 尾包忽略
+        }
+      }
+      resolve()
+    })
     process.stdin.on('error', resolve)
   })
 }

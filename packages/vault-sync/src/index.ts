@@ -110,9 +110,10 @@ program
 
 program
   .command('mcp')
-  .description('stdio MCP server：vault_sync_check / vault_sync_apply 对话工具（Claude Code / Codex 等宿主接入）')
-  .action(async () => {
-    await runMcpServer()
+  .description('stdio MCP server：vault_sync_check / vault_sync_apply 对话工具（Claude Code / Codex 等宿主接入，可用 --work-root/--vault-root 覆盖）')
+  .action(async (_options: unknown, command: Command) => {
+    const globals = command.optsWithGlobals<Options>()
+    await runMcpServer({ workRoot: globals.workRoot, vaultRoot: globals.vaultRoot })
   })
 
 program
