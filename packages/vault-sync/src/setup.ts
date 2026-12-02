@@ -40,7 +40,7 @@ const SKILL_BODY = `
 
 - check **不得**产生任何写入。
 - sync 前必须明确目标项目（或明确说全部）；禁止猜测执行。
-- 永不删除 vault 内任何文件；源已移除的条目只标「废弃」。
+- 永不删除 vault 内文档与链接（仅清理自身崩溃残留的临时文件）；源已移除的条目只标「废弃」。
 `
 
 export const SKILL_MARKDOWN = SKILL_FRONTMATTER + '\n' + SKILL_BODY
