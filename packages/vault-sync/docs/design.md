@@ -50,3 +50,11 @@ vault-sync --check claude-plugins --json
 - 核心单测覆盖目录筛选、显示名回退、链接等价、同名文件、断链和托管标记。临时目录集成测试验证二次同步零变更、手工主页逐字节保留、并发执行和失败重试。
 - CLI 验证旧三种调用、JSON 输出、退出码及检查前后的目录树一致。
 - DSH 端到端验收使用临时 profile 与 Vault。通过对话工具和设置页对同一项目执行检查和同步，比较三入口的报告，确认全量预览、冲突展示、插件重载与无 Web profile 的行为。
+
+## 附：0.2.0 扩展（2026-12-02 用户令补齐）
+
+- **对话工具（三入口同构）**：`vault_sync_check`（只读，可省略项目）/ `vault_sync_apply`（写，必须显式 project 或 all:true）。形态两套：stdio MCP server（`vault-sync mcp`，Claude Code / Codex 挂载）与 DSH 插件 `dsh-vault-sync`（`ctx.tools.register` + Web 设置页 `GET /api/dsh-vault-sync/status`、`POST /api/dsh-vault-sync/sync`）。三入口共用同一 `plan`/`sync` 报告格式，验收断言深相等。
+- **`vault-sync setup`**：幂等接线宿主——写 `~/.claude.json` mcpServers、`~/.codex/config.toml` `[mcp_servers.vault-sync]`、双宿主 `$vault-sync` skill；只补缺失项，宿主自有配置零触碰。
+- **`vsr`**：npm bin 快捷别名，等价 `vault-sync`。
+- **MCP 入口加固**：畸形输入（null 行、非字符串 method、非 JSON 行）不得杀进程。
+- **DSH 侧实现**：`dsh-plugins/packages/vault-sync`（包名 `dsh-vault-sync`），引擎层 `lib/engine.js` 零宿主依赖可独立测试；路由沿用本机同源围栏；设置页走 `settings.section` 槽位 + 中英词典，配置经 API 读写。
