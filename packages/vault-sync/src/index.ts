@@ -5,6 +5,8 @@ import { loadConfig, message, parseScope } from './config.js'
 import { plan, sync, type Plan, type SyncResult } from './core.js'
 import { doctor } from './doctor.js'
 import { runInit } from './init.js'
+import { runMcpServer } from './mcp.js'
+import { runSetup } from './setup.js'
 
 const { version } = createRequire(import.meta.url)('../package.json') as { version: string }
 
@@ -99,6 +101,27 @@ program
       const globals = command.optsWithGlobals<Options>()
       const report = await doctor(await loadConfig({ workRoot: globals.workRoot, vaultRoot: globals.vaultRoot }))
       process.stdout.write(report.lines.join('\n') + '\n')
+      process.exitCode = report.failures > 0 ? 1 : 0
+    } catch (error) {
+      process.stderr.write(message(error) + '\n')
+      process.exitCode = 1
+    }
+  })
+
+program
+  .command('mcp')
+  .description('stdio MCP server：vault_sync_check / vault_sync_apply 对话工具（Claude Code / Codex 等宿主接入）')
+  .action(async () => {
+    await runMcpServer()
+  })
+
+program
+  .command('setup')
+  .description('接线已安装宿主：Claude Code / Codex 的 MCP 配置与 skill（幂等，只补缺失项）')
+  .action(async () => {
+    try {
+      const report = await runSetup()
+      for (const a of report.actions) process.stdout.write((a.action === 'added' ? '✅ ' : '⏭ ') + a.host + '  ' + a.detail + '\n')
       process.exitCode = report.failures > 0 ? 1 : 0
     } catch (error) {
       process.stderr.write(message(error) + '\n')

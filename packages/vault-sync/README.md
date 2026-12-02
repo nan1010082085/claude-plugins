@@ -2,7 +2,7 @@
 
 把本地项目文档软链接进 Obsidian Vault：项目目录保存文档原件，Vault 在 `projects/<项目名>/` 下保存项目主页和指向源文件的软链接。`docs/` 链好之后项目里新写的文档立即可见；需要再次同步的时机是新增项目、增减顶层入口或修正索引。
 
-当前版本：**0.1.2**
+当前版本：**0.2.0**
 
 ## 安装
 
@@ -15,6 +15,8 @@ npm install -g vault-sync-relay
 ```bash
 vault-sync init                    # 问答式生成配置文件（@clack/prompts）
 vault-sync doctor                  # 环境与配置自检（Node/路径/权限/锁/PATH 残留/项目扫描）
+vault-sync setup                   # 接线宿主：Claude Code / Codex 的 MCP 与 skill（幂等）
+vault-sync mcp                     # stdio MCP server（宿主拉起用，工具 vault_sync_check/apply）
 vault-sync                         # 同步所有符合条件的项目
 vault-sync claude-plugins          # 只同步这个项目
 vault-sync --check                 # 只读，列出所有项目的状态和待执行动作
@@ -28,6 +30,9 @@ vault-sync --check claude-plugins --json
 | `-c, --check` | 只读检查（不创建目录、锁、配置） |
 | `init` | 问答式生成 config.json（非交互终端会拒绝并指引） |
 | `doctor` | 自检：Node ≥20、workRoot/vaultRoot 可读写、锁目录、PATH 入口（旧脚本残留检测）、项目扫描汇总；有 ❌ 项退出 1 |
+| `setup` | 一键接线 Claude Code / Codex：写入 MCP 配置与 `$vault-sync` skill，只补缺失项、幂等 |
+| `mcp` | stdio MCP server：`vault_sync_check`（只读计划）/ `vault_sync_apply`（须显式 project 或 all:true） |
+| `vsr` | 快捷别名，等价 `vault-sync` |
 | `--json` | 结构化报告写入 stdout，诊断走 stderr |
 | `--work-root <path>` | 工作区根目录（绝对路径，覆盖配置） |
 | `--vault-root <path>` | Vault 根目录（绝对路径，覆盖配置） |
