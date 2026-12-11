@@ -41,7 +41,6 @@ describe('session-proxy', () => {
     const proxy = await startSessionProxy({
       config: cfg,
       upstreamBaseUrl: `http://127.0.0.1:${upPort}`,
-      allowLoopbackUpstream: true,
     })
     servers.push(proxy)
 
@@ -101,7 +100,6 @@ describe('session-proxy', () => {
     const proxy = await startSessionProxy({
       config: cfg,
       upstreamBaseUrl: `http://127.0.0.1:${upPort}`,
-      allowLoopbackUpstream: true,
     })
     servers.push(proxy)
     return { baseUrl: proxy.baseUrl, receivedAe: () => receivedAe }
@@ -187,18 +185,63 @@ describe('session-proxy', () => {
     expect(ae).not.toContain('zst') // 防手滑大小写/别名
   })
 
-  it('拒绝本机上游（防环路，含 IPv4-mapped）', async () => {
+  it('接受本机上游（cc-switch 聚合等本地代理），不再一刀切拒绝', async () => {
+    const upstream = createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ ok: true }))
+    })
+    await new Promise<void>((r) => upstream.listen(0, '127.0.0.1', () => r()))
+    const upPort = (upstream.address() as { port: number }).port
+    servers.push({
+      close: () =>
+        new Promise((resolve, reject) => upstream.close((e) => (e ? reject(e) : resolve()))),
+    })
+
+    const proxy = await startSessionProxy({
+      config: defaultConfig(),
+      upstreamBaseUrl: `http://127.0.0.1:${upPort}`,
+    })
+    servers.push(proxy)
+
+    const res = await fetch(`${proxy.baseUrl}/healthz`)
+    expect(res.ok).toBe(true)
+  })
+
+  it('IPv4-mapped 本机上游同样接受', async () => {
+    const upstream = createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ ok: true }))
+    })
+    await new Promise<void>((r) => upstream.listen(0, '127.0.0.1', () => r()))
+    const upPort = (upstream.address() as { port: number }).port
+    servers.push({
+      close: () =>
+        new Promise((resolve, reject) => upstream.close((e) => (e ? reject(e) : resolve()))),
+    })
+
+    const proxy = await startSessionProxy({
+      config: defaultConfig(),
+      upstreamBaseUrl: `http://[::ffff:127.0.0.1]:${upPort}`,
+    })
+    servers.push(proxy)
+
+    const res = await fetch(`${proxy.baseUrl}/healthz`)
+    expect(res.ok).toBe(true)
+  })
+
+  it('拒绝自环上游（上游 = 代理自身端口，真正会造成改写环路）', async () => {
+    // 先临时占用再释放，拿到一个可复用的空闲端口
+    const tmp = createServer()
+    await new Promise<void>((r) => tmp.listen(0, '127.0.0.1', () => r()))
+    const port = (tmp.address() as { port: number }).port
+    await new Promise((r) => tmp.close(r))
+
     await expect(
       startSessionProxy({
         config: defaultConfig(),
-        upstreamBaseUrl: 'http://127.0.0.1:8347',
+        upstreamBaseUrl: `http://127.0.0.1:${port}`,
+        port,
       }),
-    ).rejects.toThrow(/环路|本机/)
-    await expect(
-      startSessionProxy({
-        config: defaultConfig(),
-        upstreamBaseUrl: 'http://[::ffff:127.0.0.1]:8347',
-      }),
-    ).rejects.toThrow(/环路|本机/)
+    ).rejects.toThrow(/环路/)
   })
 })

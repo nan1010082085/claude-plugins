@@ -109,6 +109,20 @@ Hook 只能追加上下文，删不掉 Image block。
 
 Codex：客户端常在出站前拦截「不支持图像」，包装命令尚未提供。
 
+### 编码上游解析兼容 cc-switch 聚合模式（2026-12-11）
+
+背景：cc-switch 由「直连」（settings 写真实远端上游）改为「聚合模式」（本机聚合代理
+`127.0.0.1:15721`，settings/env 的 `ANTHROPIC_BASE_URL` 指向本机）。旧实现把**一切本机
+地址**当「vr 自身改写环路」拒绝 → `vr claude` 启动检查不过。
+
+契约（`wrap-claude.ts` / `session-proxy.ts`）：
+
+- 上游解析（进程环境 → settings.env）**接受本机地址**：cc-switch 聚合、其它本地代理都是合法上游
+- 环路防护精确化：只拦「上游 = 会话代理自身端口」（本机 + 绑定端口相同），绑定后判定
+- 启动前可达性探测（`probeUpstream`）：任意 HTTP 响应即算可达；连接被拒/超时快速失败，
+  覆盖旧代理残留地址、聚合代理未启动（替代旧的「本机一票否决」）
+- 链路：Claude Code → vr 会话代理（贴图改写）→ 本地/远端编码上游，多级代理可叠加（改写幂等）
+
 ### 会话代理压缩头归一（2026-11-28，ZstdDecompressionError 修复）
 
 问题：代理原样转发客户端 `Accept-Encoding: gzip, deflate, zstd`，部分上游返回压缩体；

@@ -1,7 +1,7 @@
 # vision-relay
 
 **为无视觉能力的编码模型中转图片理解。**
-当前版本：**0.14.1**（[npm](https://www.npmjs.com/package/vision-relay)）
+当前版本：**0.14.2**（[npm](https://www.npmjs.com/package/vision-relay)）
 
 编码模型（DeepSeek、GLM、Qwen 等）看不了图时，先用你配置的**视觉模型**出文字，再交给编码模型改代码。
 
@@ -109,6 +109,7 @@ vision-relay claude -q -c    # 静默 + 继续上一个会话
 
 - 用 `--settings` 固定路径文件（`~/.config/vision-relay/session-settings.json`）覆盖 `ANTHROPIC_BASE_URL` → 本机代理
 - **不碰** `~/.claude/settings.json`，与 cc-switch 互不干扰
+- 编码上游支持本机地址：cc-switch 聚合模式（`127.0.0.1:15721` 等本地代理）直接兼容；启动前探测上游可达性，旧代理残留/代理未启动会快速报错
 - 固定路径只需信任一次（首次弹确认，后续不再提示）
 - 有图：视觉模型识别 → 文字再转发编码上游
 - 无图：原样透传编码上游
@@ -218,6 +219,7 @@ vision-relay claude -q -c    # 静默 + 继续上一个会话
 
 | 版本 | 变更 |
 |------|------|
+| **0.14.2** | 兼容 cc-switch 聚合模式：编码上游接受本机地址（此前「本机一票否决」导致 `vr claude` 无法启动）；环路防护收窄为「上游=代理自身端口」精确拦截；启动前新增上游可达性探测（`probeUpstream`），旧代理残留/聚合代理未启动快速报错 |
 | **0.13.2** | 修复会话代理 ZstdDecompressionError：`Accept-Encoding` 不再透传客户端声明（固定 `gzip, deflate, br`），回程剥离 `Content-Encoding`/`Content-Length`（fetch 已透明解压，头体错配导致客户端二次解压报错）；gzip 同类崩溃一并修复 |
 | **0.13.1** | 修复粘贴图片当轮「未能读取内联图片」：新增 CC ≥2.1.x 粘贴图落盘路径 `<tmp>/claude-<uid>/<cwd 编码>/<session>/images/N.png` 作为查找链第 1 级（CC 2.1.x 不再写 image-cache，且 transcript 晚于 hook 落库） |
 | 0.13.0 | 新增 `model` 命令引导替换视觉模型 |

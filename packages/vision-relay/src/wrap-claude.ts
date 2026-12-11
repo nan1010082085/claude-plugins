@@ -7,7 +7,7 @@ import { claudeSettingsPath, isWindows } from './paths.js'
 import { isLoopbackHost } from './rewrite.js'
 import { startSessionProxy } from './session-proxy.js'
 
-/** 判断 URL 是否指向本机（含旧版常驻代理残留、IPv4-mapped） */
+/** 判断 URL 是否指向本机（含 IPv4-mapped）。本机地址是合法上游（cc-switch 聚合模式、本地代理） */
 export function isLoopbackBaseUrl(url: string): boolean {
   try {
     return isLoopbackHost(new URL(url).hostname)
@@ -19,6 +19,9 @@ export function isLoopbackBaseUrl(url: string): boolean {
 /**
  * 解析 Claude Code 当前编码上游。
  * 优先级：进程环境 → ~/.claude/settings.json env（cc-switch 常写这里）。
+ * 本机地址（cc-switch 聚合模式 127.0.0.1:15721 等本地代理）是合法上游，
+ * vr 会话代理只负责改写贴图后转发给它；环路由 startSessionProxy 的
+ * 「上游=代理自身端口」检查兜底。
  * 不修改任何磁盘配置。
  */
 export function resolveClaudeUpstream(env: NodeJS.ProcessEnv = process.env): {
@@ -26,7 +29,7 @@ export function resolveClaudeUpstream(env: NodeJS.ProcessEnv = process.env): {
   source: 'env' | 'settings'
 } {
   const fromEnv = env.ANTHROPIC_BASE_URL?.trim()
-  if (fromEnv && !isLoopbackBaseUrl(fromEnv)) {
+  if (fromEnv) {
     return { upstream: fromEnv.replace(/\/+$/, ''), source: 'env' }
   }
 
@@ -37,30 +40,41 @@ export function resolveClaudeUpstream(env: NodeJS.ProcessEnv = process.env): {
         env?: Record<string, string>
       }
       const fromSettings = settings.env?.ANTHROPIC_BASE_URL?.trim()
-      if (fromSettings && !isLoopbackBaseUrl(fromSettings)) {
+      if (fromSettings) {
         return { upstream: fromSettings.replace(/\/+$/, ''), source: 'settings' }
       }
-      if (fromSettings && isLoopbackBaseUrl(fromSettings)) {
-        throw new Error(
-          `settings 中 ANTHROPIC_BASE_URL 已指向本机 (${fromSettings})。` +
-            `请用 cc-switch 恢复真实编码上游后再运行 vision-relay claude`,
-        )
-      }
     } catch (e) {
-      if ((e as Error).message.includes('ANTHROPIC_BASE_URL')) throw e
       throw new Error(`读取 ${settingsPath} 失败: ${(e as Error).message}`)
     }
-  }
-
-  if (fromEnv && isLoopbackBaseUrl(fromEnv)) {
-    throw new Error(
-      `环境变量 ANTHROPIC_BASE_URL 指向本机 (${fromEnv})，无法作为上游。请先恢复 cc-switch / 真实上游`,
-    )
   }
 
   throw new Error(
     '未找到可用的 ANTHROPIC_BASE_URL（环境变量或 ~/.claude/settings.json）。请先用 cc-switch 配置编码模型上游',
   )
+}
+
+/**
+ * 启动前上游可达性探测：任意 HTTP 响应（含 404/401）都算可达；
+ * 连接被拒 / 超时则报清晰错误（常见于旧代理残留地址、cc-switch 聚合代理未启动）。
+ */
+export async function probeUpstream(baseUrl: string, timeoutMs = 5000): Promise<void> {
+  let url: URL
+  try {
+    url = new URL(baseUrl)
+  } catch {
+    throw new Error(`无效上游地址: ${baseUrl}`)
+  }
+  try {
+    await fetch(url, { method: 'GET', signal: AbortSignal.timeout(timeoutMs) })
+  } catch (e) {
+    const msg = (e as Error).message ?? String(e)
+    if (msg.includes('timeout') || msg.includes('Timeout') || (e as Error).name === 'TimeoutError') {
+      throw new Error(`上游 ${baseUrl} ${timeoutMs}ms 内无响应（请检查上游代理是否启动）`)
+    }
+    throw new Error(
+      `上游 ${baseUrl} 无法连接（${msg}）。若是本机地址，请确认对应代理（如 cc-switch 聚合代理）已启动，或清理旧代理残留配置`,
+    )
+  }
 }
 
 /** 会话包装启动前检查项（供 doctor / claude 命令共用） */
@@ -196,6 +210,13 @@ export async function runClaudeWrapped(claudeArgs: string[] = [], options: RunCl
 
   const { config } = loadConfig()
   const { upstream, source } = resolveClaudeUpstream()
+  try {
+    await probeUpstream(upstream)
+  } catch (e) {
+    console.error(pc.red(`vision-relay claude 启动前检查未通过：`))
+    console.error(pc.red(`  ✗ 编码上游可达性 — ${(e as Error).message}`))
+    return 1
+  }
   const proxy = await startSessionProxy({ config, upstreamBaseUrl: upstream })
 
   // 写固定路径 --settings 文件，不碰 ~/.claude/settings.json

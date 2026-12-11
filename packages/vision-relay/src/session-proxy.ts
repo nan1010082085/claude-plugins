@@ -4,12 +4,10 @@ import { isChatPath, isLoopbackHost, rewriteRequestBody, type DescCache } from '
 
 export interface SessionProxyOptions {
   config: Config
-  /** 真实编码上游（cc-switch / settings 中的 ANTHROPIC_BASE_URL），不得为本机改写地址 */
+  /** 真实编码上游（cc-switch / settings 中的 ANTHROPIC_BASE_URL）。允许本机地址：cc-switch 聚合模式等本地代理是合法上游 */
   upstreamBaseUrl: string
   /** 固定端口；0 = 系统分配 */
   port?: number
-  /** 仅测试：允许上游为本机（生产包装启动不得开启） */
-  allowLoopbackUpstream?: boolean
 }
 
 export interface SessionProxy {
@@ -73,21 +71,17 @@ function hopByHopHeaders(): Set<string> {
 /**
  * 启动仅绑定 127.0.0.1 的会话改写服务。
  * 对话接口：剥离 Image block → 转文字 → 转发上游；其它路径原样透传。
+ * 上游允许本机地址（cc-switch 聚合模式等本地代理）；唯一的环路风险是
+ * 「上游 = 代理自身端口」，绑定后精确拦截。
  */
 export async function startSessionProxy(opts: SessionProxyOptions): Promise<SessionProxy> {
   const upstream = opts.upstreamBaseUrl.replace(/\/+$/, '')
-  if (!/^https?:\/\//i.test(upstream)) {
+  let upstreamUrl: URL
+  try {
+    upstreamUrl = new URL(upstream)
+    if (!/^https?:\/\//i.test(upstream)) throw new Error('bad scheme')
+  } catch {
     throw new Error(`无效上游: ${opts.upstreamBaseUrl}`)
-  }
-  if (!opts.allowLoopbackUpstream) {
-    try {
-      if (isLoopbackHost(new URL(upstream).hostname)) {
-        throw new Error('上游不能是本机地址（避免改写环路）；请用 cc-switch / settings 中的真实编码上游')
-      }
-    } catch (e) {
-      if ((e as Error).message.includes('环路') || (e as Error).message.includes('本机')) throw e
-      throw new Error(`无效上游: ${opts.upstreamBaseUrl}`)
-    }
   }
 
   const cache: DescCache = new Map()
@@ -122,6 +116,16 @@ export async function startSessionProxy(opts: SessionProxyOptions): Promise<Sess
       resolve(addr.port)
     })
   })
+
+  // 自环检查：上游若指向本代理自身（本机 + 同端口），转发会无限循环。
+  // 其它本机代理（cc-switch 聚合等）是合法上游，不在此拦截。
+  const upstreamPort = upstreamUrl.port ? Number(upstreamUrl.port) : upstreamUrl.protocol === 'https:' ? 443 : 80
+  if (isLoopbackHost(upstreamUrl.hostname) && upstreamPort === port) {
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+    throw new Error(
+      `上游 ${upstream} 指向代理自身端口（${port}），会造成改写环路；请检查 ANTHROPIC_BASE_URL 是否为旧代理残留`,
+    )
+  }
 
   return {
     port,

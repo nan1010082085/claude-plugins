@@ -255,7 +255,7 @@ export async function doctor(): Promise<void> {
   for (const i of wrap.items) {
     check(i.label, i.ok, i.detail)
   }
-  // 残留本机 BASE_URL 警告（旧常驻代理）
+  // settings BASE_URL 展示（本机地址为合法上游：cc-switch 聚合模式等本地代理）
   const settingsPath = claudeSettingsPath()
   try {
     if (existsSync(settingsPath)) {
@@ -263,14 +263,12 @@ export async function doctor(): Promise<void> {
         env?: Record<string, string>
       }
       const base = settings.env?.ANTHROPIC_BASE_URL
-      if (base && isLoopbackBaseUrl(base)) {
+      if (base) {
         check(
-          'settings 无本机 BASE_URL 残留',
-          false,
-          `${base} — 请用 cc-switch 恢复真实上游，否则包装无法启动`,
+          'settings BASE_URL',
+          true,
+          isLoopbackBaseUrl(base) ? `${base}（本机代理，如 cc-switch 聚合模式）` : base,
         )
-      } else if (base) {
-        check('settings BASE_URL 非本机', true, base)
       }
     }
   } catch {}
