@@ -6,7 +6,9 @@ import {
   imageFromBlock,
   isChatPath,
   isImageLikeBlock,
+  rewriteOpenAIChatBody,
   rewriteRequestBody,
+  rewriteResponsesBody,
 } from '../src/rewrite.js'
 import { TINY_PNG_BASE64 } from '../src/images.js'
 
@@ -15,6 +17,8 @@ describe('rewrite helpers', () => {
     expect(isChatPath('/v1/messages')).toBe(true)
     expect(isChatPath('/api/coding/v1/messages')).toBe(true)
     expect(isChatPath('/v1/chat/completions')).toBe(true)
+    expect(isChatPath('/v1/responses')).toBe(true)
+    expect(isChatPath('/responses')).toBe(true)
     expect(isChatPath('/healthz')).toBe(false)
   })
 
@@ -96,5 +100,131 @@ describe('rewriteRequestBody', () => {
     const system = (out as { system?: unknown }).system
     expect(typeof system).toBe('string')
     expect(String(system)).toContain('[vision-relay]')
+  })
+})
+
+describe('input_image / Responses API（Codex）', () => {
+  it('isImageLikeBlock 识别 input_image；imageFromBlock 解析 data URI', () => {
+    const block = { type: 'input_image', image_url: `data:image/png;base64,${TINY_PNG_BASE64}`, detail: 'auto' }
+    expect(isImageLikeBlock(block)).toBe(true)
+    const img = imageFromBlock(block, 1024 * 1024)
+    expect(img).not.toBeNull()
+    expect(img?.source).toBe('data-uri')
+    expect(img?.data.length).toBeGreaterThan(0)
+  })
+
+  it('rewriteResponsesBody 剥离 input_image 并注入 instructions', async () => {
+    const cfg = defaultConfig()
+    cfg.vision.apiKey = 'k'
+    cfg.vision.baseUrl = 'http://127.0.0.1:9'
+    cfg.vision.timeoutMs = 50
+
+    const body = {
+      model: 'deepseek-flash',
+      stream: true,
+      input: [
+        {
+          type: 'message',
+          role: 'user',
+          content: [
+            { type: 'input_text', text: '<image name=[Image #1] path="red.png">' },
+            {
+              type: 'input_image',
+              image_url: `data:image/png;base64,${TINY_PNG_BASE64}`,
+              detail: 'auto',
+            },
+            { type: 'input_text', text: '</image>' },
+            { type: 'input_text', text: '这是什么' },
+          ],
+        },
+      ],
+    }
+    const { body: out, rewritten } = await rewriteResponsesBody(cfg, body, new Map())
+    expect(rewritten).toBeGreaterThanOrEqual(1)
+    const serialized = JSON.stringify(out)
+    // 原始图片数据绝不能漏给编码模型
+    expect(serialized).not.toContain(TINY_PNG_BASE64)
+    expect(serialized).not.toContain('input_image')
+    const content = (out as { input: { content: Array<{ type: string }> }[] }).input[0]!.content
+    expect(content).toHaveLength(3)
+    const instructions = (out as { instructions?: unknown }).instructions
+    expect(typeof instructions).toBe('string')
+    expect(String(instructions)).toContain('[vision-relay]')
+    expect(String(instructions)).toContain('图片 1')
+  })
+
+  it('rewriteResponsesBody 追加到已有 instructions，无图请求不变', async () => {
+    const cfg = defaultConfig()
+    cfg.vision.apiKey = 'k'
+    cfg.vision.baseUrl = 'http://127.0.0.1:9'
+    cfg.vision.timeoutMs = 50
+
+    const withImage = {
+      instructions: 'BASE-SYS',
+      input: [
+        { type: 'input_image', image_url: `data:image/png;base64,${TINY_PNG_BASE64}` },
+      ],
+    }
+    const { body: out } = await rewriteResponsesBody(cfg, withImage, new Map())
+    expect(String((out as { instructions?: unknown }).instructions)).toContain('BASE-SYS')
+    expect(String((out as { instructions?: unknown }).instructions)).toContain('[vision-relay]')
+    expect((out as { input: unknown[] }).input).toHaveLength(0)
+
+    const noImage = { input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hi' }] }] }
+    const r2 = await rewriteResponsesBody(cfg, noImage, new Map())
+    expect(r2.rewritten).toBe(0)
+    expect(r2.body).toBe(noImage)
+  })
+})
+
+describe('rewriteOpenAIChatBody（OpenAI chat completions）', () => {
+  it('剥离 image_url 并把描述并入首条 system 消息', async () => {
+    const cfg = defaultConfig()
+    cfg.vision.apiKey = 'k'
+    cfg.vision.baseUrl = 'http://127.0.0.1:9'
+    cfg.vision.timeoutMs = 50
+
+    const body = {
+      model: 'm',
+      messages: [
+        { role: 'system', content: 'SYS' },
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: '看图' },
+            { type: 'image_url', image_url: { url: `data:image/png;base64,${TINY_PNG_BASE64}` } },
+          ],
+        },
+      ],
+    }
+    const { body: out, rewritten } = await rewriteOpenAIChatBody(cfg, body, new Map())
+    expect(rewritten).toBeGreaterThanOrEqual(1)
+    const messages = (out as { messages: Array<{ role: string; content: unknown }> }).messages
+    expect(JSON.stringify(out)).not.toContain(TINY_PNG_BASE64)
+    expect(messages[0]!.role).toBe('system')
+    expect(String(messages[0]!.content)).toContain('SYS')
+    expect(String(messages[0]!.content)).toContain('[vision-relay]')
+    expect(messages).toHaveLength(2)
+  })
+
+  it('没有 system 消息时在头部插入', async () => {
+    const cfg = defaultConfig()
+    cfg.vision.apiKey = 'k'
+    cfg.vision.baseUrl = 'http://127.0.0.1:9'
+    cfg.vision.timeoutMs = 50
+
+    const body = {
+      messages: [
+        {
+          role: 'user',
+          content: [{ type: 'image_url', image_url: { url: `data:image/png;base64,${TINY_PNG_BASE64}` } }],
+        },
+      ],
+    }
+    const { body: out } = await rewriteOpenAIChatBody(cfg, body, new Map())
+    const messages = (out as { messages: Array<{ role: string; content: unknown }> }).messages
+    expect(messages[0]!.role).toBe('system')
+    expect(String(messages[0]!.content)).toContain('[vision-relay]')
+    expect(messages).toHaveLength(2)
   })
 })

@@ -10,6 +10,9 @@ import { setupAllDetected, setupInteractive } from './setup.js'
 import { initWizard, swapModelWizard, testConnection } from './tui.js'
 import { doctor } from './doctor.js'
 import { runClaudeWrapped } from './wrap-claude.js'
+import { parseCodexArgs, runCodexWrapped } from './wrap-codex.js'
+import { parseWrapArgs, runWrappedAgent } from './wrap.js'
+import { isWrappedAgentInvocation, runAgentWrapped } from './wrap-agent.js'
 import { cleanupResidue, findResidues } from './cleanup.js'
 
 const require = createRequire(import.meta.url)
@@ -113,6 +116,57 @@ program
   })
 
 program
+  .command('codex')
+  .description(
+    '会话级粘贴改写：临时本地改写后启动 Codex（不写 config.toml；退出即停）',
+  )
+  .option('-q, --quiet', '静默模式：不输出启动诊断信息')
+  .allowUnknownOption(true)
+  .allowExcessArguments(true)
+  .helpOption(false)
+  .action(async () => {
+    const raw = process.argv
+    const idx = raw.findIndex((a, i) => i > 1 && a === 'codex')
+    try {
+      const parsed = parseCodexArgs(idx >= 0 ? raw.slice(idx + 1) : [])
+      process.exitCode = await runCodexWrapped(parsed.args, {
+        quiet: parsed.quiet,
+        upstream: parsed.upstream,
+      })
+    } catch (e) {
+      console.error((e as Error).message)
+      process.exitCode = 1
+    }
+  })
+
+program
+  .command('wrap')
+  .description(
+    '通用包裹启动任意 agent：--upstream <url> [--port N] [--env VAR]... -q -- <command> [args...]（注入 ANTHROPIC_BASE_URL / OPENAI_BASE_URL → 本机改写代理）',
+  )
+  .allowUnknownOption(true)
+  .allowExcessArguments(true)
+  .helpOption(false)
+  .action(async () => {
+    const raw = process.argv
+    const idx = raw.findIndex((a, i) => i > 1 && a === 'wrap')
+    try {
+      const parsed = parseWrapArgs(idx >= 0 ? raw.slice(idx + 1) : [])
+      if (!parsed.upstream) throw new Error('缺少 --upstream <编码上游 URL>')
+      process.exitCode = await runWrappedAgent({
+        upstream: parsed.upstream,
+        port: parsed.port,
+        env: parsed.env,
+        quiet: parsed.quiet,
+        command: parsed.command,
+      })
+    } catch (e) {
+      console.error((e as Error).message)
+      process.exitCode = 1
+    }
+  })
+
+program
   .command('mcp', { hidden: true })
   .description('stdio MCP server（由终端拉起，无需手动运行）')
   .action(() => runMcpServer())
@@ -122,4 +176,17 @@ program
   .description('Claude Code UserPromptSubmit hook 处理器')
   .action(() => hookMain())
 
-program.parseAsync(process.argv)
+async function main(): Promise<void> {
+  // 动态包裹：`vr <任意已配置 agent> [args...]`（非内置子命令）→ 自动解析上游 + 会话改写 + 启动
+  const dynamic = isWrappedAgentInvocation(process.argv)
+  if (dynamic) {
+    process.exitCode = await runAgentWrapped(dynamic.agent, dynamic.args)
+    return
+  }
+  await program.parseAsync(process.argv)
+}
+
+main().catch((e) => {
+  console.error((e as Error)?.message ?? String(e))
+  process.exitCode = 1
+})

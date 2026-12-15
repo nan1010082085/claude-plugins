@@ -17,6 +17,7 @@ import {
 } from './paths.js'
 import { ALL_TERMINALS, isTerminalInstalled, TERMINAL_LABELS, type TerminalId } from './setup.js'
 import { checkClaudeWrapReady, isLoopbackBaseUrl } from './wrap-claude.js'
+import { checkCodexWrapReady } from './wrap-codex.js'
 
 interface WiringResult {
   ok: boolean
@@ -250,7 +251,6 @@ export async function doctor(): Promise<void> {
   console.log(
     pc.dim('  对话内粘贴改写：临时 ANTHROPIC_BASE_URL→本机，不写 settings / 不改 cc-switch 模型'),
   )
-  console.log(pc.dim('  包装仅支持 Claude Code；未提供 vision-relay codex / cursor（Codex 客户端出站前拦截贴图，包装无法绕过）'))
   const wrap = checkClaudeWrapReady()
   for (const i of wrap.items) {
     check(i.label, i.ok, i.detail)
@@ -275,4 +275,27 @@ export async function doctor(): Promise<void> {
   if (wrap.ok) {
     console.log(pc.dim('\n  用法: vision-relay claude   # 然后在对话里粘贴图片'))
   }
+
+  console.log(pc.bold('\n会话包装（vision-relay codex）'))
+  console.log(
+    pc.dim('  对话内粘贴改写：临时 -c 把 model_provider 指到本机代理（不写 config.toml / 不改 cc-switch）'),
+  )
+  const codexWrap = checkCodexWrapReady()
+  for (const i of codexWrap.items) {
+    check(i.label, i.ok, i.detail)
+  }
+  if (codexWrap.ok) {
+    console.log(pc.dim('\n  用法: vision-relay codex   # 然后在对话里粘贴图片（或 codex -i 图片）'))
+  }
+
+  console.log(pc.bold('\n通用包裹（vision-relay <agent> / wrap）'))
+  console.log(
+    pc.dim('  vr <agent> [args...]（如 vr opencode）：自动解析已配置上游并直接包裹启动'),
+  )
+  console.log(
+    pc.dim('  显式指定上游：vision-relay wrap --upstream <编码上游URL> -- <command> [args...]'),
+  )
+  console.log(
+    pc.dim('  默认注入 ANTHROPIC_BASE_URL / OPENAI_BASE_URL → 本机代理；--env VAR 追加其它环境变量；--port 固定端口便于 --base-url 型 agent'),
+  )
 }

@@ -244,4 +244,113 @@ describe('session-proxy', () => {
       }),
     ).rejects.toThrow(/环路/)
   })
+
+  it('Codex /responses zstd 请求体：解压改写 input_image → instructions，剥离 content-encoding 转发', async () => {
+    let receivedBody = ''
+    let receivedEncoding: string | undefined
+    let receivedPath = ''
+    const upstream = createServer((req, res) => {
+      receivedPath = req.url ?? ''
+      receivedEncoding = req.headers['content-encoding'] as string | undefined
+      const chunks: Buffer[] = []
+      req.on('data', (c) => chunks.push(c))
+      req.on('end', () => {
+        receivedBody = Buffer.concat(chunks).toString('utf8')
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ok: true }))
+      })
+    })
+    await new Promise<void>((r) => upstream.listen(0, '127.0.0.1', () => r()))
+    const upPort = (upstream.address() as { port: number }).port
+    servers.push({
+      close: () =>
+        new Promise((resolve, reject) => upstream.close((e) => (e ? reject(e) : resolve()))),
+    })
+
+    const cfg = defaultConfig()
+    cfg.vision.apiKey = 'k'
+    cfg.vision.baseUrl = 'http://127.0.0.1:9'
+    cfg.vision.timeoutMs = 30
+
+    // 上游 base 自带 /v1；包装后的 Codex provider base_url 是代理根 → 请求路径 /responses
+    const proxy = await startSessionProxy({
+      config: cfg,
+      upstreamBaseUrl: `http://127.0.0.1:${upPort}/v1`,
+    })
+    servers.push(proxy)
+
+    const payload = {
+      model: 'deepseek-flash',
+      stream: true,
+      input: [
+        {
+          type: 'message',
+          role: 'user',
+          content: [
+            { type: 'input_text', text: '<image name=[Image #1] path="red.png">' },
+            {
+              type: 'input_image',
+              image_url: `data:image/png;base64,${TINY_PNG_BASE64}`,
+              detail: 'auto',
+            },
+            { type: 'input_text', text: '</image>' },
+            { type: 'input_text', text: '这是什么' },
+          ],
+        },
+      ],
+    }
+    const res = await fetch(`${proxy.baseUrl}/responses`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'content-encoding': 'zstd' },
+      body: zstdCompressSync(Buffer.from(JSON.stringify(payload))),
+    })
+    expect(res.status).toBe(200)
+    expect(receivedPath).toBe('/v1/responses')
+    expect(receivedEncoding).toBeUndefined()
+    expect(receivedBody).not.toContain(TINY_PNG_BASE64)
+    expect(receivedBody).not.toContain('input_image')
+    const parsed = JSON.parse(receivedBody) as {
+      instructions?: string
+      input: Array<{ content: unknown[] }>
+    }
+    expect(parsed.instructions).toContain('[vision-relay]')
+    expect(parsed.input[0]!.content).toHaveLength(3)
+  })
+
+  it('请求路径 /v1/responses 与上游 base 的 /v1 前缀不重复拼接', async () => {
+    let receivedPath = ''
+    let receivedBody = ''
+    const upstream = createServer((req, res) => {
+      receivedPath = req.url ?? ''
+      const chunks: Buffer[] = []
+      req.on('data', (c) => chunks.push(c))
+      req.on('end', () => {
+        receivedBody = Buffer.concat(chunks).toString('utf8')
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end('{"ok":true}')
+      })
+    })
+    await new Promise<void>((r) => upstream.listen(0, '127.0.0.1', () => r()))
+    const upPort = (upstream.address() as { port: number }).port
+    servers.push({
+      close: () =>
+        new Promise((resolve, reject) => upstream.close((e) => (e ? reject(e) : resolve()))),
+    })
+
+    const proxy = await startSessionProxy({
+      config: defaultConfig(),
+      upstreamBaseUrl: `http://127.0.0.1:${upPort}/v1`,
+    })
+    servers.push(proxy)
+
+    const noImage = { model: 'm', input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hi' }] }] }
+    const res = await fetch(`${proxy.baseUrl}/v1/responses`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(noImage),
+    })
+    expect(res.status).toBe(200)
+    expect(receivedPath).toBe('/v1/responses')
+    expect(JSON.parse(receivedBody)).toEqual(noImage)
+  })
 })

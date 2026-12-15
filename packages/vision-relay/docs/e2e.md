@@ -163,3 +163,15 @@
 - [x] hooks.json 逐事件剔除 vision-relay hook、TOML 摘 `[mcp_servers.vision-relay]` 段（单测覆盖）
 - [x] 宿主自有配置（无 vision-relay 痕迹）零触碰（单测 + 本机 Pi/Gemini 实测）
 - [x] 失效 `~/.codex/prompts/vision.md` 无论宿主安装与否都清（单测）
+
+## 会话包装扩展：`vr codex` 与通用 `vr wrap`（2026-12-15）
+
+- [x] `vr codex exec -i sample-01.png "这张图片主要是什么颜色？"` 真链路：Codex 0.177.4 → vr 代理 `/responses` → 视觉模型（deepseek-flash @ api.deepseek.com/anthropic）→ cc-switch `127.0.0.1:15721/v1` → 编码模型，返回「黄绿色」；诊断显示 provider=vision_relay、websockets=off，无 WebSocket 重试日志
+- [x] 实测 Codex 请求结构：`POST {openai_base_url}/responses`，input content 含 `input_image`（data URI）；默认 openai provider 请求体 zstd 压缩，包装后临时 provider 为非压缩，两条路径均支持
+- [x] 单测：`rewriteResponsesBody` / `rewriteOpenAIChatBody` / session-proxy zstd 请求体解压改写 / 上游 `/v1` 前缀不重复拼接 / `parseCodexConfig` / `resolveCodexUpstream` / `buildCodexProviderOverrides` / `parseCodexArgs`
+- [x] `vr wrap --upstream http://127.0.0.1:15721 --port 18089 -- node -e ...`：子进程收到 `ANTHROPIC_BASE_URL`/`OPENAI_BASE_URL` = `http://127.0.0.1:18089`，退出后端口释放、无残留进程
+- [x] `vr doctor` 输出 claude / codex / wrap 三段检查，本机 Codex 上游解析为 config `http://127.0.0.1:15721/v1`（provider: openai）
+- [ ] 真实 Codex TUI 交互式贴图（与 `-i` 走同一 `input_image` 请求路径，未在 TUI 手测）
+- [x] 动态分派实测（2026-12-15）：fake `opencode`（`OPENCODE_CONFIG` 指 provider.options.baseURL=http://127.0.0.1:15721/v1）经 `vr opencode run hi`：自动解析上游→起代理→注入 ANTHROPIC_BASE_URL/OPENAI_BASE_URL 指向代理并透传参数
+- [x] 动态分派实测：fake `gemini -p test` 经 `vr gemini`：解析 GOOGLE_GEMINI_BASE_URL 上游并追加注入 GOOGLE_GEMINI_BASE_URL 指向代理
+- [x] 单测：`isWrappedAgentInvocation` / `agentEnvKey` / `agentEnvNames` / `resolveAgentUpstream`（env 优先级、opencode JSONC 配置、失败提示）/ `stripJsonComments`

@@ -27,8 +27,9 @@
 
 | 宿主 | 调用形态 | 命令/skill（真实读取位置） | MCP | hook | 会话包装 |
 |------|----------|---------------------------|-----|------|----------|
-| Claude Code | `/vision` | `~/.claude/commands/vision.md` | ✓ `~/.claude.json` | ✓ settings.json | ✓ `vision-relay claude`（唯一包装） |
-| Codex | **`$vision`**（skill 语法 `$name`） | skill `~/.codex/skills/vision/SKILL.md`（见下方 Codex skill 机制） | ✓ `config.toml [mcp_servers.*]` | ✓ `~/.codex/hooks.json` | ✗（客户端出站前拦贴图，不存在 `vr codex`） |
+| Claude Code | `/vision` | `~/.claude/commands/vision.md` | ✓ `~/.claude.json` | ✓ settings.json | ✓ `vision-relay claude`（`--settings` 覆盖） |
+| Codex | **`$vision`**（skill 语法 `$name`） | skill `~/.codex/skills/vision/SKILL.md`（见下方 Codex skill 机制） | ✓ `config.toml [mcp_servers.*]` | ✓ `~/.codex/hooks.json` | ✓ `vision-relay codex`（`-c` 临时 provider 覆盖，不写 config） |
+| 其他无快捷命令的 agent | — | — | — | — | ✓ `vision-relay wrap --upstream <url> -- <agent...>`（注入 `ANTHROPIC_BASE_URL` / `OPENAI_BASE_URL`） |
 | Pi | `/skill:vision` | 共享 skill `~/.agents/skills/vision/SKILL.md` | ✓ `~/.pi/agent/mcp.json`（mcpServers 同构） | ✗ | ✗ |
 | Gemini CLI | skill 触发（activate_skill） | `~/.gemini/skills/vision/SKILL.md` | ✓ `~/.gemini/settings.json` mcpServers | ✗ | ✗ |
 | opencode | `/vision` | `~/.config/opencode/command/vision.md` + 共享 skill | ✓ `opencode.json` `mcp` | ✗ | ✗ |
@@ -107,7 +108,7 @@ Pi 官方文档（earendil-works/pi）。三方互证的结论已并入上方「
 Hook 只能追加上下文，删不掉 Image block。  
 破 400 的唯一产品路径：`vision-relay claude`（`--settings` 指到本机改写；settings.env 会覆盖普通环境变量）。
 
-Codex：客户端常在出站前拦截「不支持图像」，包装命令尚未提供。
+Codex：Codex CLI（0.177 实测）支持 `-i/--image` 与 TUI 贴图，请求发往 `POST {openai_base_url}/responses`（Responses API，content 为 `input_image` 块），且实测请求体常为 zstd 压缩。包装路径：`vision-relay codex`（见下节）；无包装时仍用路径 / clipboard / `recent` 纯文本参数。
 
 ### 编码上游解析兼容 cc-switch 聚合模式（2026-12-11）
 
@@ -122,6 +123,44 @@ Codex：客户端常在出站前拦截「不支持图像」，包装命令尚未
 - 启动前可达性探测（`probeUpstream`）：任意 HTTP 响应即算可达；连接被拒/超时快速失败，
   覆盖旧代理残留地址、聚合代理未启动（替代旧的「本机一票否决」）
 - 链路：Claude Code → vr 会话代理（贴图改写）→ 本地/远端编码上游，多级代理可叠加（改写幂等）
+
+### 会话包装扩展：`vr codex` 与通用 `vr wrap`（2026-12-15）
+
+背景：用户要求「包裹启动」通用化——任何编码 CLI 启动时经由 vr 本机代理，对话内贴图先被视觉模型
+识别成文字再传给编码模型；Codex 之前因「客户端拦截」未做包装（2026-11-30 结论），0.177 实测
+Codex CLI 已把图片以 `input_image` 发到 `/responses`，可代理拦截。
+
+**`vision-relay codex`（`wrap-codex.ts`）**
+- 上游解析：`--upstream` 参数 → `OPENAI_BASE_URL` 环境变量 → `~/.codex/config.toml`
+  `openai_base_url`（默认 provider=openai）或 `[model_providers.<id>].base_url`（自定义 provider）→ 默认 `https://api.openai.com/v1`；接受本机地址（cc-switch 聚合），启动前 `probeUpstream` 可达性检查
+- 启动方式：`spawn codex` 前置一组临时 `-c` 覆盖（**不写 config.toml**）：
+  - `model_provider="vision_relay"` + `model_providers.vision_relay.*`：`base_url=<代理根 URL>`、
+    `wire_api` 沿用原 provider（默认 responses）、`supports_websockets=false`（Codex 默认先试
+    7 次 WebSocket 握手退避约 7.5s 才回落 HTTP，关掉直接 HTTPS POST）、认证沿用原 provider
+    （`env_key` / `experimental_bearer_token` / 默认 `requires_openai_auth=true` 读 auth.json）
+  - 原有 `-c` 之外的用户参数原样透传；`-q/--quiet` 静默诊断，`--upstream` 可覆盖上游
+- 代理改写（`session-proxy.ts` + `rewrite.ts`）：
+  - 请求体按 `Content-Encoding` 解压（zstd/gzip/deflate/br，`node:zlib`；Node 无 zstd 时报清晰错误）后再解析；改写后转发明文 JSON 并移除 `content-encoding`
+  - `/responses` 走 `rewriteResponsesBody`：递归剥离 `input` 内容中的 `input_image`/`image_url`
+    块（含 data URI / http URL，解析失败也剥离并占位），描述注入顶层 `instructions` 字段
+    （cc-switch 实测透传并生效）；无图请求原样透传（保留压缩流）
+  - `/chat/completions` 走 `rewriteOpenAIChatBody`（描述并入首条 system/developer 消息，无则头部插入）；`/messages` 仍走 Anthropic 路径
+  - 代理路径拼接去重：上游 base 带 `/v1` 且请求路径也以 `/v1/` 开头时不重复拼成 `/v1/v1/...`
+
+**`vision-relay wrap`（`wrap.ts`）——无快捷命令时的通用包裹**
+- `vision-relay wrap --upstream <BASE_URL> [--port N] [--env VAR]... -q -- <command> [args...]`
+- 启动会话代理（同一套改写，Anthropic / OpenAI chat / Responses 全覆盖），spawn 子进程前注入
+  `ANTHROPIC_BASE_URL`、`OPENAI_BASE_URL` = 代理根 URL；`--env` 可追加其它环境变量名
+  （如 `GEMINI_API_BASE`）；`--port` 固定端口便于命令行参数型 agent 手动指 `--base-url`
+- 子进程退出/信号即关闭代理；不写任何磁盘配置。适用于 opencode / Pi / Gemini CLI / 自研 agent 等
+- README 同步给出手动等价做法（用 `--port` 固定端口后把 agent 的 base URL 指向本机代理）
+
+**`vr <agent>` 动态分派（`wrap-agent.ts`，2026-12-15）**
+- `index.ts` 在 commander 解析前判定：`argv[2]` 非内置子命令且不以 `-` 开头 → `runAgentWrapped(agent, args)`；内置命令集合 `BUILTIN_COMMANDS`（init/model/setup/describe/test/doctor/cleanup/claude/codex/wrap/mcp/hook/help）
+- 用途：任何**已配置**的 agent 直接 `vr <agent> [args...]` 包装启动（如 `vr opencode`、`vr gemini`、`vr pi`），无需手写 `wrap --upstream`
+- 上游解析顺序：agent 专属环境变量（gemini → `GOOGLE_GEMINI_BASE_URL`/`GEMINI_API_BASE`）→ agent 配置文件（opencode：`OPENCODE_CONFIG` 或 `~/.config/opencode/opencode.json[c]` 的 `provider.*.options.baseURL`，JSONC 注释剥离）→ 通用环境变量 `OPENAI_BASE_URL` → `ANTHROPIC_BASE_URL` → `OPENAI_API_BASE` → `ANTHROPIC_API_BASE`；全无则报错提示用 `wrap --upstream`
+- 注入环境变量：默认 `ANTHROPIC_BASE_URL`/`OPENAI_BASE_URL` + agent 专属（gemini 加 `GOOGLE_GEMINI_BASE_URL`），复用 `runWrappedAgent` 会话代理与退出清理
+- 边界：要求 agent 读取上述环境变量作为编码上游；只读配置文件或只认 `--base-url` 的 agent 走 `vr wrap --port N -- <agent> --base-url http://127.0.0.1:N`
 
 ### 会话代理压缩头归一（2026-11-28，ZstdDecompressionError 修复）
 

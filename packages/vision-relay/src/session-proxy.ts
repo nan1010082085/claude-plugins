@@ -1,6 +1,14 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import * as zlib from 'node:zlib'
 import type { Config } from './config.js'
-import { isChatPath, isLoopbackHost, rewriteRequestBody, type DescCache } from './rewrite.js'
+import {
+  chatPathKind,
+  isLoopbackHost,
+  rewriteOpenAIChatBody,
+  rewriteRequestBody,
+  rewriteResponsesBody,
+  type DescCache,
+} from './rewrite.js'
 
 export interface SessionProxyOptions {
   config: Config
@@ -36,8 +44,52 @@ function readBody(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
 
 function joinUpstream(upstreamBaseUrl: string, reqUrl: string | undefined): string {
   const base = upstreamBaseUrl.replace(/\/+$/, '')
-  const path = reqUrl && reqUrl.startsWith('/') ? reqUrl : `/${reqUrl ?? ''}`
+  let path = reqUrl && reqUrl.startsWith('/') ? reqUrl : `/${reqUrl ?? ''}`
+  // 去重：上游 base 自带路径前缀（如 /v1）且请求路径也带同一前缀时，不拼成 /v1/v1/...
+  try {
+    const basePath = new URL(base).pathname.replace(/\/+$/, '')
+    if (basePath && (path === basePath || path.startsWith(`${basePath}/`))) {
+      path = path.slice(basePath.length) || '/'
+    } else if (basePath.endsWith('/v1') && (path === '/v1' || path.startsWith('/v1/'))) {
+      path = path.slice(3) || '/'
+    }
+  } catch {}
   return `${base}${path}`
+}
+
+/**
+ * 解码客户端请求体的 Content-Encoding（Codex 等客户端会把 POST body 做 zstd 压缩）。
+ * 支持 zstd / gzip / deflate / br；不支持或解压失败时抛错（由调用方返回 415/400）。
+ */
+export function decompressRequestBody(buf: Buffer, encodingHeader: string): Buffer {
+  const encodings = encodingHeader
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean)
+  let out = buf
+  for (const enc of encodings.slice().reverse()) {
+    if (enc === 'identity') continue
+    if (enc === 'gzip' || enc === 'x-gzip') {
+      out = zlib.gunzipSync(out)
+    } else if (enc === 'deflate') {
+      try {
+        out = zlib.inflateSync(out)
+      } catch {
+        out = zlib.inflateRawSync(out)
+      }
+    } else if (enc === 'br') {
+      out = zlib.brotliDecompressSync(out)
+    } else if (enc === 'zstd') {
+      const fn = (zlib as unknown as { zstdDecompressSync?: (b: Buffer) => Buffer }).zstdDecompressSync
+      if (typeof fn !== 'function') {
+        throw new Error('请求体为 zstd 压缩，但当前 Node 版本不支持 zstd 解压（需 Node >= 22.15）')
+      }
+      out = fn(out)
+    } else {
+      throw new Error(`不支持的请求压缩编码: ${enc}`)
+    }
+  }
+  return out
 }
 
 /**
@@ -163,10 +215,26 @@ async function handleRequest(
   }
 
   let forwardBody: Buffer | undefined = bodyBuf.length ? bodyBuf : undefined
-  if (method === 'POST' && isChatPath(pathname) && bodyBuf.length) {
+  let stripRequestEncoding = false
+  const chatKind = method === 'POST' ? chatPathKind(pathname) : null
+  if (chatKind && bodyBuf.length) {
+    // 请求体可能压缩（Codex 默认 zstd）：先解压再解析；解压失败/不支持直接拒，避免图片漏过不做改写
+    const rawEncoding = req.headers['content-encoding']
+    const encodingHeader = Array.isArray(rawEncoding) ? rawEncoding.join(',') : rawEncoding
+    let parseBuf = bodyBuf
+    if (encodingHeader && encodingHeader.trim() && encodingHeader.trim().toLowerCase() !== 'identity') {
+      try {
+        parseBuf = decompressRequestBody(bodyBuf, encodingHeader)
+      } catch (e) {
+        res.writeHead(415, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ error: { message: (e as Error).message } }))
+        return
+      }
+    }
+
     let parsed: unknown
     try {
-      parsed = JSON.parse(bodyBuf.toString('utf8')) as unknown
+      parsed = JSON.parse(parseBuf.toString('utf8')) as unknown
     } catch {
       res.writeHead(400, { 'content-type': 'application/json' })
       res.end(JSON.stringify({ error: { message: '对话接口请求体必须是合法 JSON' } }))
@@ -186,9 +254,11 @@ async function handleRequest(
               for (const block of content) {
                 if (block && typeof block === 'object') {
                   const b = block as Record<string, unknown>
-                  blockTypes.push(b.type as string || 'unknown')
-                  if (b.type === 'image' || b.type === 'image_url') {
-                    process.stderr.write(`[vision-relay DEBUG] 发现图片 block: type=${b.type}, keys=${JSON.stringify(Object.keys(b))}\n`)
+                  blockTypes.push((b.type as string) || 'unknown')
+                  if (b.type === 'image' || b.type === 'image_url' || b.type === 'input_image') {
+                    process.stderr.write(
+                      `[vision-relay DEBUG] 发现图片 block: type=${b.type}, keys=${JSON.stringify(Object.keys(b))}\n`,
+                    )
                   }
                 }
               }
@@ -199,8 +269,16 @@ async function handleRequest(
       } catch {}
     }
 
-    const { body } = await rewriteRequestBody(ctx.config, parsed, ctx.cache)
-    forwardBody = Buffer.from(JSON.stringify(body), 'utf8')
+    const result =
+      chatKind === 'openai-responses'
+        ? await rewriteResponsesBody(ctx.config, parsed, ctx.cache)
+        : chatKind === 'openai-chat'
+          ? await rewriteOpenAIChatBody(ctx.config, parsed, ctx.cache)
+          : await rewriteRequestBody(ctx.config, parsed, ctx.cache)
+    if (result.rewritten > 0) {
+      forwardBody = Buffer.from(JSON.stringify(result.body), 'utf8')
+      stripRequestEncoding = true
+    }
   }
 
   const target = joinUpstream(ctx.upstream, url)
@@ -210,6 +288,7 @@ async function handleRequest(
     if (v == null || skip.has(k.toLowerCase())) continue
     headers[k] = Array.isArray(v) ? v.join(', ') : v
   }
+  if (stripRequestEncoding) delete headers['content-encoding']
   // 不透传客户端 Accept-Encoding（可能含 zstd）：fetch 会透明解压响应体却保留
   // content-encoding 头，原样回传会让客户端二次解压报错。固定声明 fetch 在
   // 所有受支持 Node 版本都能解压的编码，响应统一按魔数判定后回传。
