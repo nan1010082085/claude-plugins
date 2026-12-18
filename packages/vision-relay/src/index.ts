@@ -13,6 +13,7 @@ import { runClaudeWrapped } from './wrap-claude.js'
 import { parseCodexArgs, runCodexWrapped } from './wrap-codex.js'
 import { parseWrapArgs, runWrappedAgent } from './wrap.js'
 import { isWrappedAgentInvocation, runAgentWrapped } from './wrap-agent.js'
+import { detectVersionPassthrough, runVersionPassthrough } from './version-passthrough.js'
 import { cleanupResidue, findResidues } from './cleanup.js'
 
 const require = createRequire(import.meta.url)
@@ -177,6 +178,13 @@ program
   .action(() => hookMain())
 
 async function main(): Promise<void> {
+  // 版本探测透传：`vr <agent> --version` 必须返回底层 agent CLI 的版本（而不是 vr 自己的），
+  // 也不能被 commander 的全局 .version() 截获 —— Orca 等宿主用它校验 CLI 最低版本
+  const versionProbe = detectVersionPassthrough(process.argv)
+  if (versionProbe) {
+    process.exitCode = await runVersionPassthrough(versionProbe)
+    return
+  }
   // 动态包裹：`vr <任意已配置 agent> [args...]`（非内置子命令）→ 自动解析上游 + 会话改写 + 启动
   const dynamic = isWrappedAgentInvocation(process.argv)
   if (dynamic) {

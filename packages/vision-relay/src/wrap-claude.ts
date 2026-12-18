@@ -160,7 +160,7 @@ export function buildClaudeArgv(settingsFile: string, userArgs: string[]): strin
  *
  * 优先找 claude.cmd（npm 全局安装的标准产物），避免 shell 对 '@' 等特殊字符的处理问题。
  */
-function resolveClaudeBin(): { command: string; useShell: boolean } {
+export function resolveClaudeBin(): { command: string; useShell: boolean } {
   const envBin = process.env.VISION_RELAY_CLAUDE_BIN
   if (envBin) return { command: envBin, useShell: isWindows() }
 

@@ -1,7 +1,7 @@
 # vision-relay
 
 **为无视觉能力的编码模型中转图片理解。**
-当前版本：**0.15.0**（[npm](https://www.npmjs.com/package/vision-relay)）
+当前版本：**0.15.1**（[npm](https://www.npmjs.com/package/vision-relay)）
 
 编码模型（DeepSeek、GLM、Qwen 等）看不了图时，先用你配置的**视觉模型**出文字，再交给编码模型改代码。
 
@@ -284,6 +284,7 @@ vision-relay wrap --upstream <编码上游URL> --port 18080 -q -- <agent> --base
 
 | 版本 | 变更 |
 |------|------|
+| **0.15.1** | 修复版本探测被 commander 全局 `--version` 截获：`vr codex --version` / `vr claude --version` 之前输出 vision-relay 自己的版本号（如 0.15.0），导致 Orca 等宿主误判 Codex CLI 过旧拒绝启动聊天；现改为直透底层 CLI 版本（不启动会话代理、不探测上游），动态 `vr <agent> --version` 同样透传 |
 | **0.15.0** | 会话包装扩展：新增 `vr codex`（临时 `-c` provider 指向本机代理，不写 config.toml；改写 `/responses` 的 `input_image` → 注入 `instructions`；支持 zstd/gzip 请求体；`supports_websockets=false` 避开 7.5s WebSocket 退避）；新增通用 `vr wrap --upstream <URL> -- <cmd>`（注入 `ANTHROPIC_BASE_URL`/`OPENAI_BASE_URL`）；新增 `vr <agent>` 动态分派（任意已配置 agent 直接包裹启动，自动解析 opencode 配置 / gemini 环境变量 / 通用 BASE_URL）；`doctor` 增加 codex 包装与通用包裹检查 |
 | **0.14.2** | 兼容 cc-switch 聚合模式：编码上游接受本机地址（此前「本机一票否决」导致 `vr claude` 无法启动）；环路防护收窄为「上游=代理自身端口」精确拦截；启动前新增上游可达性探测（`probeUpstream`），旧代理残留/聚合代理未启动快速报错 |
 | **0.13.2** | 修复会话代理 ZstdDecompressionError：`Accept-Encoding` 不再透传客户端声明（固定 `gzip, deflate, br`），回程剥离 `Content-Encoding`/`Content-Length`（fetch 已透明解压，头体错配导致客户端二次解压报错）；gzip 同类崩溃一并修复 |

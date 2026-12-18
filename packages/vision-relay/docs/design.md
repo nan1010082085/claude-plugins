@@ -162,6 +162,11 @@ Codex CLI 已把图片以 `input_image` 发到 `/responses`，可代理拦截。
 - 注入环境变量：默认 `ANTHROPIC_BASE_URL`/`OPENAI_BASE_URL` + agent 专属（gemini 加 `GOOGLE_GEMINI_BASE_URL`），复用 `runWrappedAgent` 会话代理与退出清理
 - 边界：要求 agent 读取上述环境变量作为编码上游；只读配置文件或只认 `--base-url` 的 agent 走 `vr wrap --port N -- <agent> --base-url http://127.0.0.1:N`
 
+**版本探测透传（`version-passthrough.ts`，2026-12-18）**
+- 问题：commander 全局 `.version()` 会截获子命令后的 `--version`，导致 `vr codex --version` / `vr claude --version` 输出 vision-relay 自己的版本号（如 `0.15.0`）；Orca 用它探测 agent CLI 最低版本（Codex ≥ 0.136.0），误判 CLI 过旧拒绝启动聊天
+- `index.ts` 在 commander 解析前用 `detectVersionPassthrough` 判定：`vr codex [包装器选项] (--version|-V)` → 直接 spawn 真实 codex；`vr claude ... (--version|-v|-V)` → 真实 claude；动态 `vr <agent> --version|-V` → 直接 spawn `<agent>`；`vr --version` 仍输出 vr 自身版本
+- 透传不启动会话代理、不探测编码上游、不输出包装诊断（宿主版本探测超时仅 5s）；仅当参数**全是**版本 flag 才算探测，`vr codex exec --version` 仍走正常包装
+
 ### 会话代理压缩头归一（2026-11-28，ZstdDecompressionError 修复）
 
 问题：代理原样转发客户端 `Accept-Encoding: gzip, deflate, zstd`，部分上游返回压缩体；

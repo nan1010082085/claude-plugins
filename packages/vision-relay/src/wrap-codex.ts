@@ -244,7 +244,7 @@ export function parseCodexArgs(raw: string[]): {
   return { args, quiet, upstream }
 }
 
-function resolveCodexBin(): { command: string; useShell: boolean } {
+export function resolveCodexBin(): { command: string; useShell: boolean } {
   const envBin = process.env.VISION_RELAY_CODEX_BIN
   if (envBin) return { command: envBin, useShell: isWindows() }
   if (!isWindows()) return { command: 'codex', useShell: false }
